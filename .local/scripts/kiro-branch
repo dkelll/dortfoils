@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""kiro-branch: start and keep a story branch the safe way.
+
+  kiro-branch start KEY [--repo DIR]   fetch, then create feature/KEY from the latest origin/master (or resume it)
+  kiro-branch sync [--repo DIR]        merge the latest origin/master into the current feature branch (aborts cleanly on conflict)
+  kiro-branch status [--repo DIR]      branch, and how it relates to origin/master
+
+Refuses to run unless the repo is registered in projects.json and has no uncommitted changes to tracked files.
+Never stashes, resets, discards, rebases, or forces anything. Untracked files are left alone.
+Exit: 0 ok, 1 refused or failed (message says why), 2 usage.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kiro_git as K
+
+
+def parse(argv):
+    repo, rest, i = os.getcwd(), [], 0
+    while i < len(argv):
+        if argv[i] == "--repo" and i + 1 < len(argv):
+            repo = argv[i + 1]; i += 2
+        else:
+            rest.append(argv[i]); i += 1
+    return repo, rest
+
+
+def require_clean(top):
+    dirty = K.tracked_changes(top)
+    if dirty:
+        shown = "\n  ".join(dirty[:10]) + (f"\n  ... and {len(dirty) - 10} more" if len(dirty) > 10 else "")
+        raise K.GitError(f"{top} has uncommitted changes to tracked files on branch '{K.current_branch(top)}':\n  {shown}\n"
+                         "Not switching branches. I will not stash, reset, or discard anything. Tell the user and wait.")
+
+
+def unpushed(top):
+    r = K.git(top, "rev-list", "--count", "HEAD", "--not", "--remotes")
+    return int(r.stdout.strip() or 0) if r.returncode == 0 else 0
+
+
+def cmd_start(key, repo):
+    key = K.valid_key(key)
+    top, reg = K.need_registered_repo(repo)
+    require_clean(top)
+    K.fetch(top)
+    base = f"origin/{reg['default_branch']}"
+    if K.git(top, "rev-parse", "--verify", "--quiet", base).returncode != 0:
+        raise K.GitError(f"{base} does not exist in {top}")
+    branch = K.story_branch(reg, key)
+    before = K.current_branch(top)
+    left = unpushed(top) if before and before != branch else 0
+    local = K.git(top, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
+    remote = K.git(top, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{branch}").returncode == 0
+    if local:
+        K.git(top, "switch", branch, check=True)
+        how = "resumed existing local branch"
+    elif remote:
+        K.git(top, "switch", "-c", branch, "--track", f"origin/{branch}", check=True)
+        how = "resumed existing branch from origin"
+    else:
+        K.git(top, "switch", "-c", branch, "--no-track", base, check=True)
+        how = f"created from {base}"
+    print(f"OK: on {branch} ({how})")
+    print(f"repo: {top}")
+    print(f"base: {base} @ {K.git(top, 'rev-parse', '--short', base, check=True).stdout.strip()}")
+    if left:
+        print(f"note: left '{before}', which has {left} commit(s) not on any remote. They stay on that branch.")
+    u = K.untracked(top)
+    if u:
+        print(f"note: {len(u)} untracked file(s) are present (not touched): {', '.join(u[:5])}{' ...' if len(u) > 5 else ''}")
+    if not K.is_ancestor(top, base, "HEAD"):
+        print(f"WARNING: {branch} does not contain the latest {base}. Run: kiro-branch sync")
+
+
+def cmd_sync(repo):
+    top, reg = K.need_registered_repo(repo)
+    branch = K.current_branch(top)
+    if not branch or not branch.startswith(reg["branch_prefix"]):
+        raise K.GitError(f"current branch is '{branch}', not a {reg['branch_prefix']}<KEY> story branch. Not syncing.")
+    require_clean(top)
+    K.fetch(top)
+    base = f"origin/{reg['default_branch']}"
+    if K.is_ancestor(top, base, "HEAD"):
+        print(f"OK: {branch} already contains the latest {base}")
+        return
+    r = K.git(top, "merge", "--no-edit", base)
+    if r.returncode != 0:
+        conflicts = K.git(top, "diff", "--name-only", "--diff-filter=U").stdout.split()
+        K.git(top, "merge", "--abort")
+        raise K.GitError(f"merging {base} into {branch} conflicts in: {', '.join(conflicts) or '(unknown)'}.\n"
+                         "Merge aborted, the branch is unchanged. Tell the user; do not resolve conflicts on your own.")
+    print(f"OK: merged the latest {base} into {branch}")
+
+
+def cmd_status(repo):
+    top, reg = K.need_registered_repo(repo)
+    branch = K.current_branch(top)
+    base = f"origin/{reg['default_branch']}"
+    print(f"repo: {top}\nbranch: {branch}")
+    if K.git(top, "rev-parse", "--verify", "--quiet", base).returncode != 0:
+        print(f"{base}: not fetched yet (run kiro-branch start or git fetch)")
+        return
+    counts = K.git(top, "rev-list", "--left-right", "--count", f"{base}...HEAD", check=True).stdout.split()
+    behind, ahead = counts
+    print(f"vs {base} (as last fetched): ahead {ahead}, behind {behind}")
+    print("tracked changes: " + (str(len(K.tracked_changes(top))) if K.tracked_changes(top) else "none"))
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    cmd, (repo, rest) = argv[0], parse(argv[1:])
+    try:
+        if cmd == "start" and len(rest) == 1:
+            cmd_start(rest[0], repo)
+        elif cmd == "sync" and not rest:
+            cmd_sync(repo)
+        elif cmd == "status" and not rest:
+            cmd_status(repo)
+        else:
+            print(__doc__)
+            return 2
+    except K.GitError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

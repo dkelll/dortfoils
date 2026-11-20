@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# kiro-sync: deploy ~/dev-env/.kiro (source of truth) into ~/.kiro.
+#
+# Unlike the old `copy_dir .kiro` step in ./dev-env, this never runs `rm -rf` on the
+# destination and never touches Kiro's app-owned files (sessions, logs, cli.json, ...).
+#
+# Usage: kiro-sync [--dry] [--prune]
+#   --dry    show what would change, change nothing
+#   --prune  also delete files in managed dirs that no longer exist in the source
+#            (default: never delete)
+#
+# Env overrides (used by tests): KIRO_SRC, KIRO_DEST
+
+set -euo pipefail
+
+SRC="${KIRO_SRC:-${DEV_ENV:-$HOME/dev-env}/.kiro}"
+DEST="${KIRO_DEST:-$HOME/.kiro}"
+
+# Directories that the source owns. Anything else under DEST is left alone.
+MANAGED_DIRS=(agents steering prompts skills hooks settings)
+
+# Files Kiro itself writes. Never overwritten, never pruned.
+APP_OWNED=(cli.json cli.json.lock feed_state.json survey_state.json)   # plus *.bak and agent_config.json.example (Kiro's own agent backups/example), excluded below
+
+dry=0
+prune=0
+for arg in "$@"; do
+  case "$arg" in
+    --dry)   dry=1 ;;
+    --prune) prune=1 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    *) echo "kiro-sync: unknown argument '$arg'" >&2; exit 2 ;;
+  esac
+done
+
+[ -d "$SRC" ] || { echo "kiro-sync: source not found: $SRC" >&2; exit 1; }
+mkdir -p "$DEST"
+
+excludes=()
+for f in "${APP_OWNED[@]}"; do excludes+=(--exclude "$f"); done
+excludes+=(--exclude ".DS_Store" --exclude "__pycache__" --exclude "*.pyc" --exclude "*.bak" --exclude "*.bak.*" --exclude "agent_config.json.example")
+
+# --checksum: size+mtime can miss same-size edits made within the same second.
+flags=(-a -v -c)
+[ "$dry" = 1 ] && flags+=(-n)
+[ "$prune" = 1 ] && flags+=(--delete)
+
+[ "$dry" = 1 ] && echo "[kiro-sync DRY RUN] $SRC -> $DEST (prune=$prune)" || echo "[kiro-sync] $SRC -> $DEST (prune=$prune)"
+
+for d in "${MANAGED_DIRS[@]}"; do
+  [ -d "$SRC/$d" ] || continue
+  mkdir -p "$DEST/$d"
+  rsync "${flags[@]}" "${excludes[@]}" "$SRC/$d/" "$DEST/$d/"
+done
+
+# Top-level files in the source (e.g. LOCKED.md, projects.json) go across too.
+for f in "$SRC"/*; do
+  [ -f "$f" ] || continue
+  if [ "$dry" = 1 ]; then echo "would copy $(basename "$f")"; else cp -p "$f" "$DEST/$(basename "$f")"; fi
+done
+
+echo "[kiro-sync] done"

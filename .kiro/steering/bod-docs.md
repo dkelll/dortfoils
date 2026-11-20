@@ -1,8 +1,8 @@
 ---
-inclusion: always
+inclusion: manual
 ---
 
-# BOD Project Reference Docs (always loaded)
+# BOD Project Reference Docs (load on demand; moves into the bod skill in Task 13)
 
 These markdown docs describe the Board of Directors (BOD) Guest & Giving Travel
 Portal — its requirements, architecture/data model, and admin setup. Treat them

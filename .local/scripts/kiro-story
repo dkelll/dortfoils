@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""kiro-story: per-story working state under ~/story-runs/<KEY>/ and the "active story" pointer.
+
+  kiro-story start KEY [--project ID]   create ~/story-runs/KEY/, record it, make it the active story
+  kiro-story active                     print the active key (exit 1 if none)
+  kiro-story dir [KEY]                  print the story directory (default: the active story)
+  kiro-story end                        clear the active story (the directory and its evidence stay)
+
+The active story is what the Jira write gate (hooks/jira-gate.py) compares against, so a typo or a mixed-up key
+cannot write to the wrong work item. It is a guard against mistakes, not against a determined user of the shell.
+Env: STORY_RUNS_DIR overrides ~/story-runs (tests).
+"""
+import json
+import os
+import re
+import sys
+import time
+
+ROOT = os.environ.get("STORY_RUNS_DIR", os.path.expanduser("~/story-runs"))
+KEY_RX = re.compile(r"[A-Za-z][A-Za-z0-9]+-\d+")
+
+
+def active():
+    try:
+        with open(os.path.join(ROOT, "ACTIVE"), encoding="utf-8") as fh:
+            k = fh.read().strip().upper()
+        return k if KEY_RX.fullmatch(k) else None
+    except OSError:
+        return None
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "start":
+        if not rest or not KEY_RX.fullmatch(rest[0]):
+            print("usage: kiro-story start KEY [--project ID]   (KEY like CEO-1234)", file=sys.stderr)
+            return 2
+        key = rest[0].upper()
+        project = rest[rest.index("--project") + 1] if "--project" in rest and rest.index("--project") + 1 < len(rest) else None
+        d = os.path.join(ROOT, key)
+        os.makedirs(os.path.join(d, "shots"), exist_ok=True)
+        meta_path = os.path.join(d, "story.json")
+        meta = {}
+        if os.path.isfile(meta_path):
+            with open(meta_path, encoding="utf-8") as fh:
+                meta = json.load(fh)
+        meta.setdefault("key", key)
+        meta.setdefault("started", time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        if project:
+            meta["project"] = project
+        with open(meta_path, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, indent=2)
+        with open(os.path.join(ROOT, "ACTIVE"), "w", encoding="utf-8") as fh:
+            fh.write(key + "\n")
+        print(f"active story: {key}\ndir: {d}")
+        return 0
+    if cmd == "active":
+        k = active()
+        if not k:
+            print("no active story", file=sys.stderr)
+            return 1
+        print(k)
+        return 0
+    if cmd == "dir":
+        k = rest[0].upper() if rest else active()
+        if not k:
+            print("no active story", file=sys.stderr)
+            return 1
+        print(os.path.join(ROOT, k))
+        return 0
+    if cmd == "end":
+        try:
+            os.remove(os.path.join(ROOT, "ACTIVE"))
+        except OSError:
+            pass
+        print("active story cleared")
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

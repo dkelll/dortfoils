@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""kiro-project: resolve which project/repo/org a story belongs to, from ~/.kiro/projects.json.
+
+  kiro-project resolve [--cwd DIR] [--text TEXT | --text-file FILE | --text-stdin] [--project ID]
+        exit 0 RESOLVED (prints project block)   exit 3 ASK (prints candidates and why)
+  kiro-project show ID                 print one project block
+  kiro-project list                    ids
+  kiro-project org ID ENV              print the org alias (dev|qa|uat|prod)
+  kiro-project classify ALIAS          print: ENV  (dev|qa|uat|prod) and the projects using it; exit 1 if unknown
+  kiro-project policy ENV              print the data policy JSON for ENV
+  kiro-project regex                   print the commit regex, verbatim
+  kiro-project hook                    userPromptSubmit hook: prints the project context once per session (silent on agentSpawn, whose output
+                                       was not seen reaching the model headlessly). Reads event JSON on stdin. Never fails.
+
+Env: KIRO_PROJECTS overrides the registry path.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+
+
+def registry_path():
+    if os.environ.get("KIRO_PROJECTS"):
+        return os.environ["KIRO_PROJECTS"]
+    for p in (f"{HOME}/.kiro/projects.json", f"{HOME}/dev-env/.kiro/projects.json"):
+        if os.path.isfile(p):
+            return p
+    return f"{HOME}/.kiro/projects.json"
+
+
+def load():
+    with open(registry_path(), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def real(p):
+    return os.path.realpath(os.path.expanduser(p))
+
+
+def inside(child, parent):
+    return child == parent or child.startswith(parent.rstrip("/") + "/")
+
+
+def block(pid, p):
+    o = p["orgs"]
+    lines = [
+        "RESOLVED",
+        f"project: {pid}",
+        f"name: {p['name']}",
+        f"repo: {real(p['repo'])}",
+        f"family: {p['family']} ({'comm org: business and customer actions' if p['family'] == 'comm' else 'emp org: employee actions'})",
+        f"orgs: dev={o['dev']} qa={o['qa']} uat={o['uat']} prod={o['prod']}",
+        "data: " + "; ".join(f"{k}={v}" for k, v in p["data_quality"].items()),
+        f"skill: {p['skill']}",
+    ]
+    if p.get("test_data_factory"):
+        lines.append(f"test_data_factory: {p['test_data_factory']}")
+    return "\n".join(lines)
+
+
+def score(text, p):
+    t = text.lower()
+    hits = []
+    for s in p.get("signals", []):
+        if re.search(r"(?<![a-z0-9])" + re.escape(s.lower()) + r"s?(?![a-z0-9])", t):
+            hits.append(s)
+    return hits
+
+
+def resolve(reg, cwd, text, forced):
+    projects = reg["projects"]
+    if forced:
+        if forced not in projects:
+            return "ERROR", f"unknown project '{forced}'. Known: {', '.join(projects)}"
+        return "RESOLVED", block(forced, projects[forced])
+    cands = [pid for pid, p in projects.items() if cwd and inside(real(cwd), real(p["repo"]))]
+    where = "cwd is inside the repo for these projects" if cands else "cwd is not inside any registered repo"
+    if not cands:
+        cands = list(projects)
+    if len(cands) == 1:
+        return "RESOLVED", block(cands[0], projects[cands[0]])
+    if text and text.strip():
+        scored = sorted(((len(score(text, projects[c])), c) for c in cands), reverse=True)
+        (top, tid), (second, _) = scored[0], scored[1]
+        # A decision needs a clear margin: two or more signals ahead, or one signal with nothing at all for any other candidate.
+        if top >= 1 and (top - second >= 2 or second == 0):
+            hits = ", ".join(score(text, projects[tid]))
+            return "RESOLVED", block(tid, projects[tid]) + f"\nbasis: story text matched [{hits}]"
+        if top == 0:
+            why = "story text matches no project signal"
+        elif top == second:
+            why = "story text matches more than one project equally"
+        else:
+            why = "the story text points weakly at one project; the margin is too small to decide"
+        ev = "; ".join(f"{c}: [{', '.join(score(text, projects[c])) or 'nothing'}]" for _, c in scored)
+        why += f" (signals found: {ev})"
+    else:
+        why = "no story text given"
+    names = "; ".join(f"{c} = {projects[c]['name']}" for c in cands)
+    return "ASK", f"ASK\ncandidates: {', '.join(cands)}\nwhy: {why} ({where})\n{names}\nAsk the user which project this story belongs to. Do not guess."
+
+
+def classify(reg, alias):
+    envs, users = set(), []
+    for pid, p in reg["projects"].items():
+        for env, a in p["orgs"].items():
+            if a == alias:
+                envs.add(env)
+                users.append(pid)
+    return sorted(envs), users
+
+
+def once_per_session(ev):
+    """True the first time this session asks. Uses a marker file; any failure means 'print' (never silently drop the context)."""
+    sid = re.sub(r"[^A-Za-z0-9._-]", "_", str(os.environ.get("KIRO_SESSION_ID") or ev.get("session_id") or "default"))[:80]
+    d = os.environ.get("KIRO_STATE_DIR", os.path.join(HOME, ".kiro-notify"))
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        marker = os.path.join(d, sid + ".ctx")
+        for f in os.listdir(d):
+            fp = os.path.join(d, f)
+            if f.endswith(".ctx") and os.path.getmtime(fp) < time.time() - 86400:
+                os.remove(fp)
+        if os.path.exists(marker):
+            return False
+        open(marker, "w").close()
+    except OSError:
+        pass
+    return True
+
+
+def hook():
+    try:
+        ev = json.load(sys.stdin)
+    except ValueError:
+        ev = {}
+    # Only userPromptSubmit output reliably reaches the model (agentSpawn output was not seen in headless runs), so print there,
+    # once per session. agentSpawn stays silent.
+    kind = str(ev.get("hook_event_name", "")).lower()
+    if kind == "agentspawn" or (kind == "userpromptsubmit" and not once_per_session(ev)):
+        return 0
+    cwd = ev.get("cwd") or os.getcwd()
+    try:
+        reg = load()
+    except (OSError, ValueError) as e:
+        print(f"[kiro-project] registry unreadable ({e}). Ask the user which project this is.")
+        return 0
+    cands = [pid for pid, p in reg["projects"].items() if inside(real(cwd), real(p["repo"]))]
+    print("[kiro-project] Project context (from ~/.kiro/projects.json)")
+    if not cands:
+        print(f"cwd {cwd} is not inside a registered repo. Registered: {', '.join(reg['projects'])}.")
+    elif len(cands) == 1:
+        print(block(cands[0], reg["projects"][cands[0]]))
+    else:
+        print(f"cwd {cwd} is in the repo shared by: {', '.join(cands)}.")
+        print("The project is decided by the story: run `kiro-project resolve --cwd . --text \"<story summary and description>\"`.")
+        print("If that returns ASK, ask the user. Never guess the project or the org.")
+        for c in cands:
+            o = reg["projects"][c]["orgs"]
+            print(f"  {c}: dev={o['dev']} qa={o['qa']} uat={o['uat']} prod={o['prod']}")
+    pol = reg["data_policy"]
+    print("Data policy: deploy and test-record writes in dev only; prod is read-only; qa/uat record writes need the user's per-case approval.")
+    print(f"Default branch: {reg['default_branch']}. Story branches: {reg['branch_prefix']}<KEY>.")
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "hook":
+        return hook()
+    try:
+        reg = load()
+    except (OSError, ValueError) as e:
+        print(f"kiro-project: cannot read registry {registry_path()}: {e}", file=sys.stderr)
+        return 2
+    if cmd == "list":
+        print("\n".join(reg["projects"]))
+    elif cmd == "show" and rest:
+        if rest[0] not in reg["projects"]:
+            print(f"unknown project {rest[0]}", file=sys.stderr)
+            return 2
+        print(block(rest[0], reg["projects"][rest[0]]))
+    elif cmd == "org" and len(rest) == 2:
+        try:
+            print(reg["projects"][rest[0]]["orgs"][rest[1]])
+        except KeyError:
+            print("unknown project or env", file=sys.stderr)
+            return 2
+    elif cmd == "classify" and rest:
+        envs, users = classify(reg, rest[0])
+        if not envs:
+            print("unknown")
+            return 1
+        print(f"{'/'.join(envs)} ({', '.join(users)})")
+        return 0
+    elif cmd == "policy" and rest:
+        print(json.dumps(reg["data_policy"].get(rest[0], {}), indent=2))
+    elif cmd == "regex":
+        base = os.path.dirname(registry_path())
+        with open(os.path.join(base, reg["commit_regex_file"]), encoding="utf-8") as fh:
+            sys.stdout.write(fh.read().rstrip("\n") + "\n")
+    elif cmd == "resolve":
+        cwd, text, forced, i = os.getcwd(), "", None, 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--cwd":
+                cwd = rest[i + 1]; i += 2
+            elif a == "--text":
+                text = rest[i + 1]; i += 2
+            elif a == "--text-file":
+                text = open(rest[i + 1], encoding="utf-8").read(); i += 2
+            elif a == "--text-stdin":
+                text = sys.stdin.read(); i += 1
+            elif a == "--project":
+                forced = rest[i + 1]; i += 2
+            else:
+                print(f"unknown argument {a}", file=sys.stderr)
+                return 2
+        status, out = resolve(reg, cwd, text, forced)
+        print(out)
+        return {"RESOLVED": 0, "ASK": 3}.get(status, 2)
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

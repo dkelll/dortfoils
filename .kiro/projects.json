@@ -1,0 +1,77 @@
+{
+  "_comment": "Locked registry. Read by kiro-project, sf-loop, org-write-gate, kiro-branch, kiro-commit. Edit only with a kiro-unlock grant.",
+  "jira_project": "CEO",
+  "default_branch": "master",
+  "branch_prefix": "feature/",
+  "commit_regex_file": "commit-regex.txt",
+
+  "data_policy": {
+    "dev":  { "deploy": true,  "record_writes": true,  "note": "Code and test records go here only." },
+    "qa":   { "deploy": false, "record_writes": "ask", "note": "Reads fine. Record writes only with the user's per-case approval." },
+    "uat":  { "deploy": false, "record_writes": "ask", "note": "Reads fine. Record writes only with the user's per-case approval." },
+    "prod": { "deploy": false, "record_writes": false, "note": "READ-ONLY. Investigations and troubleshooting only." }
+  },
+
+  "projects": {
+    "bod": {
+      "name": "Board of Directors (BOD) Guest & Giving Travel Portal",
+      "family": "comm",
+      "repo": "~/Projects/comm-org",
+      "orgs": { "dev": "dev-sgv-comm", "qa": "qa-commdata", "uat": "uat-commdata", "prod": "prod-communities" },
+      "data_quality": {
+        "dev": "fine for tests we create",
+        "qa": "ok",
+        "uat": "ok",
+        "prod": "read-only, troubleshooting and investigations"
+      },
+      "test_data_factory": null,
+      "skill": "bod",
+      "signals": ["bod", "board of directors", "board member", "director", "guest pass", "giving travel", "allocation", "issuance", "carryover", "retired board"]
+    },
+    "sgv-comm": {
+      "name": "SWA Gives (SGV) - comm org (business and customer actions)",
+      "family": "comm",
+      "repo": "~/Projects/comm-org",
+      "orgs": { "dev": "dev-sgv-comm", "qa": "qa-commdata", "uat": "uat-commdata", "prod": "prod-communities" },
+      "data_quality": {
+        "dev": "sketchy",
+        "qa": "sketchy",
+        "uat": "good",
+        "prod": "source of truth (read-only)"
+      },
+      "test_data_factory": null,
+      "skill": "sgv-comm",
+      "signals": ["sgv", "swa gives", "southwest gives", "nonprofit", "charitable", "individual application", "partner", "donation request", "experience cloud", "portal"]
+    },
+    "sgv-emp": {
+      "name": "SWA Gives (SGV) - employee org (employee actions)",
+      "family": "emp",
+      "repo": "~/Projects/emp-org",
+      "orgs": { "dev": "dev-sgv-emp", "qa": "qa-empinsight", "uat": "uat-fc3swa", "prod": "prod-employee" },
+      "data_quality": {
+        "dev": "usually junk",
+        "qa": "usually junk",
+        "uat": "good",
+        "prod": "source of truth (read-only)"
+      },
+      "test_data_factory": null,
+      "skill": "sgv-emp",
+      "signals": ["sgv", "swa gives", "southwest gives", "employee giving", "employee donation", "payroll", "volunteer", "employee portal"]
+    },
+    "moments": {
+      "name": "Moments (EIA) - employee org",
+      "family": "emp",
+      "repo": "~/Projects/emp-org",
+      "orgs": { "dev": "dev-moments", "qa": "qa-empinsight", "uat": "uat-fc3swa", "prod": "prod-employee" },
+      "data_quality": {
+        "dev": "sketchy; use the dev test data factory first",
+        "qa": "sketchy",
+        "uat": "proper data",
+        "prod": "ok for troubleshooting and investigations (read-only)"
+      },
+      "test_data_factory": "dev only. Use first. Location and invocation: TBD (ask the user, then record in the moments skill).",
+      "skill": "moments",
+      "signals": ["moments", "moment", "eia", "event stream", "all events", "email comms"]
+    }
+  }
+}

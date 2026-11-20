@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""kiro-commit: the only way a story's work gets committed and pushed.
+
+  kiro-commit --type TYPE --key KEY --msg "description" [--scope "word word"] [--breaking]
+              [--add PATH ...] [--repo DIR] [--no-push] [--dry-run]
+
+Builds `TYPE[(scope)][!]: KEY description` and checks, in order:
+  1. the repo is a registered project repo (the personal dotfiles repo is not gated and not handled here)
+  2. type, key, scope, and the message against the commit regex (run with a timeout; fails closed)
+  3. HEAD is on feature/KEY (never master, never another story's branch)
+  4. the branch contains the latest origin/master (otherwise: kiro-branch sync)
+  5. staged files exist, and none look like credentials or org auth
+  6. a green sf-loop was recorded (gate.json code_tested) for exactly these files (fingerprint), so tested code == committed code. Unverified ACs do not block the commit; they block Code Review
+Then commits and pushes the branch with upstream tracking. It never force-pushes, never uses --no-verify,
+never opens a merge request. A rejected push is reported, not forced.
+--add stages exactly the listed paths first (git add -A -- PATH). Nothing else is staged for you.
+Exit: 0 ok, 1 refused or failed, 2 usage.
+"""
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kiro_git as K
+
+
+def parse(argv):
+    o = {"type": None, "key": None, "msg": None, "scope": None, "breaking": False, "add": [], "repo": os.getcwd(),
+         "push": True, "dry": False}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--type", "--key", "--msg", "--scope", "--repo") and i + 1 < len(argv):
+            o[a[2:]] = argv[i + 1]; i += 2
+        elif a == "--breaking":
+            o["breaking"] = True; i += 1
+        elif a == "--no-push":
+            o["push"] = False; i += 1
+        elif a == "--dry-run":
+            o["dry"] = True; i += 1
+        elif a == "--add":
+            i += 1
+            while i < len(argv) and not argv[i].startswith("--"):
+                o["add"].append(argv[i]); i += 1
+        else:
+            raise K.GitError(f"unknown argument '{a}'.\n{__doc__}")
+    return o
+
+
+def build_message(o):
+    if o["type"] not in K.TYPES:
+        raise K.GitError(f"type '{o['type']}' is not allowed. Use one of: {', '.join(K.TYPES)}")
+    key = K.valid_key(o["key"])
+    msg = (o["msg"] or "").strip()
+    if not msg or "\n" in msg:
+        raise K.GitError("--msg must be a non-empty single line")
+    scope = ""
+    if o["scope"]:
+        if not K.SCOPE_RX.fullmatch(o["scope"]):
+            raise K.GitError("--scope must be words and underscores separated by single spaces, e.g. \"bod allocations\"")
+        scope = f"({o['scope']})"
+    return key, f"{o['type']}{scope}{'!' if o['breaking'] else ''}: {key} {msg}"
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    try:
+        o = parse(argv)
+        if not (o["type"] and o["key"] and o["msg"]):
+            raise K.GitError("--type, --key and --msg are required.\n" + __doc__)
+        key, message = build_message(o)
+        top, reg = K.need_registered_repo(o["repo"])
+        ok, why = K.regex_check(message)
+        if not ok:
+            raise K.GitError(f"{why}:\n  {message}\nThe server rejects such commits. Fix the message.")
+        branch = K.current_branch(top)
+        want = K.story_branch(reg, key)
+        if branch != want:
+            raise K.GitError(f"HEAD is on '{branch}', but this commit is for {key}, which belongs on '{want}'. "
+                             f"Use `kiro-branch start {key}`. Never commit to {reg['default_branch']} or another story's branch.")
+        K.fetch(top)
+        base = f"origin/{reg['default_branch']}"
+        if not K.is_ancestor(top, base, "HEAD"):
+            raise K.GitError(f"{branch} does not contain the latest {base}. Run `kiro-branch sync`, re-run the tests, then commit.")
+        if o["add"]:
+            for p in o["add"]:
+                if K.SECRET_PATHS.search(p.replace("\\", "/")):
+                    raise K.GitError(f"refusing to stage '{p}': it looks like a credential or org-auth file")
+            K.git(top, "add", "-A", "--", *o["add"], check=True)
+        staged = K.git(top, "diff", "--cached", "--name-only", check=True).stdout.split("\n")
+        staged = [s for s in staged if s]
+        if not staged:
+            short = K.git(top, "status", "--short").stdout.strip().splitlines()
+            raise K.GitError("nothing is staged. Stage exactly the story's files with --add PATH ... (or git add).\n  "
+                             + ("\n  ".join(short[:15]) if short else "(working tree is clean)"))
+        bad = [s for s in staged if K.SECRET_PATHS.search(s)]
+        if bad:
+            raise K.GitError("staged files look like credentials or org auth, refusing to commit: " + ", ".join(bad[:5])
+                             + "\nUnstage them (git restore --staged PATH) and add the path to .gitignore if it is generated.")
+        gate = K.story_gate(key)
+        if not gate.get("code_tested"):
+            raise K.GitError(f"there is no green sf-loop result recorded for {key}. Commit only after: sf-loop green -> `story-evidence check {key}` "
+                             "(it records that the code was tested). Unverified acceptance criteria do not block a commit, a red or missing test run does.")
+        now = K.tree_fingerprint(top, base)
+        if not gate.get("fingerprint") or gate["fingerprint"] != now:
+            raise K.GitError("the files changed (or the base moved) since the last green sf-loop, or that run did not record what it tested. "
+                             "The tests did not run against what you are about to commit. Re-run sf-loop from inside the repo, then `story-evidence check`.")
+        print(f"message: {message}\nbranch:  {branch}\nfiles:   {len(staged)} staged\ntests:   green sf-loop recorded for exactly these files")
+        if o["dry"]:
+            print("DRY RUN: all checks passed, nothing committed.")
+            return 0
+        r = K.git(top, "commit", "-m", message)
+        if r.returncode != 0:
+            raise K.GitError("git commit failed (a repo hook may have rejected it). Fix the cause; I do not use --no-verify.\n"
+                             + (r.stdout + r.stderr).strip()[-600:])
+        sha = K.git(top, "rev-parse", "--short", "HEAD", check=True).stdout.strip()
+        print(f"OK: committed {sha}")
+        if not o["push"]:
+            print("not pushed (--no-push)")
+            return 0
+        p = K.git(top, "push", "--set-upstream", "origin", want)
+        if p.returncode != 0:
+            raise K.GitError(f"commit {sha} is local; the push failed:\n{(p.stderr or p.stdout).strip()[-600:]}\n"
+                             "I will not force-push. Tell the user (a server push rule or a diverged remote branch are the usual causes).")
+        print(f"OK: pushed {want} to origin. No merge request was opened (the user does that via Gearset).")
+    except K.GitError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""morning-triage: "what's on the list for today?" Read-only. It starts nothing.
+
+  morning-triage [--upcoming] [--cwd DIR]
+
+Reads your sprint stories from Jira (`jira sprint`; with --upcoming also `jira upcoming`), keeps Jira's own order (priority is already
+sorted there; it never re-ranks), reads each story, resolves its project with `kiro-project resolve`, and prints:
+  - the list in order, with status, project and dev org
+  - stories that cannot be started yet (already in review/done, or a status it does not recognize)
+  - the questions you need to answer before work can begin (project unclear, status needs a product-owner move)
+  - which stories share a dev org (they must run one at a time; stories in different orgs could run side by side later)
+It only calls: jira sprint | upcoming | view, and kiro-project resolve. It never creates a branch, a story directory, or any Jira change.
+Exit: 0 ok, 70 a Jira failure (JIRA_HARD_STOP: nothing else is tried).
+Env: JIRA_BIN, KIRO_PROJECT_BIN (tests).
+"""
+import collections
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+JIRA = os.environ.get("JIRA_BIN") or os.path.join(HERE, "jira")
+KP = os.environ.get("KIRO_PROJECT_BIN") or os.path.join(HERE, "kiro-project")
+LINE = re.compile(r"^([A-Za-z][A-Za-z0-9]+-\d+) \| ([^|]*) \| ([^|]*) \| (.*)$")
+STARTABLE = {"ready for dev": "ready", "in progress": "resume", "open": "open"}
+PAST = {"code review", "desk check", "done", "closed", "resolved", "ready for qa", "in qa", "qa", "uat", "released", "cancelled", "canceled", "ready for release"}
+
+
+class HardStop(Exception):
+    pass
+
+
+def run(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode == 70:
+        sys.stdout.write(r.stdout)
+        sys.stderr.write(r.stderr)
+        raise HardStop()
+    return r
+
+
+def sprint_stories(sub):
+    r = run([JIRA, sub])
+    if r.returncode != 0:
+        raise SystemExit(f"morning-triage: `jira {sub}` failed (exit {r.returncode}):\n{r.stderr or r.stdout}")
+    name, out = None, []
+    for ln in r.stdout.splitlines():
+        if ln.startswith("Sprint: "):
+            name = ln[8:].strip()
+        m = LINE.match(ln.strip())
+        if m:
+            out.append({"key": m.group(1), "type": m.group(2).strip(), "status": m.group(3).strip(), "summary": m.group(4).strip(), "sprint": name, "bucket": sub})
+    return out
+
+
+def resolve(story, cwd):
+    v = run([JIRA, "view", story["key"]])
+    if v.returncode != 0:
+        story["resolution"] = ("ERROR", f"could not read the story (exit {v.returncode})")
+        return
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+        fh.write(v.stdout)
+        path = fh.name
+    try:
+        r = subprocess.run([KP, "resolve", "--cwd", cwd, "--text-file", path], capture_output=True, text=True)
+    finally:
+        os.unlink(path)
+    lines = r.stdout.splitlines()
+    if r.returncode == 0:
+        d = dict(ln.split(": ", 1) for ln in lines if ": " in ln and not ln.startswith(" "))
+        orgs = dict(p.split("=") for p in d.get("orgs", "").split())
+        story["resolution"] = ("OK", d.get("project"), orgs.get("dev"), d.get("basis", ""))
+    elif r.returncode == 3:
+        why = next((ln[5:] for ln in lines if ln.startswith("why: ")), "unclear")
+        cands = next((ln[12:] for ln in lines if ln.startswith("candidates: ")), "")
+        story["resolution"] = ("ASK", cands, why)
+    else:
+        story["resolution"] = ("ERROR", r.stderr.strip() or "resolver failed")
+
+
+def classify(story):
+    st = story["status"].lower()
+    if st in STARTABLE:
+        return STARTABLE[st]
+    return "past" if st in PAST else "unknown"
+
+
+def main(argv):
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__)
+        return 0
+    include_upcoming = "--upcoming" in argv
+    cwd = argv[argv.index("--cwd") + 1] if "--cwd" in argv else tempfile.gettempdir()
+    try:
+        stories = sprint_stories("sprint")
+        if include_upcoming:
+            stories += sprint_stories("upcoming")
+        for s in stories:
+            s["kind"] = classify(s)
+            if s["kind"] in ("ready", "resume", "open", "unknown"):
+                resolve(s, cwd)
+    except HardStop:
+        return 70
+
+    if not stories:
+        print("Nothing assigned to you in the current sprint. Nothing to do.")
+        return 0
+    sprint = next((s["sprint"] for s in stories if s["sprint"]), "current sprint")
+    print(f"TODAY: {sprint} (Jira's order; not re-ranked)\n")
+    questions, by_org = [], collections.OrderedDict()
+    for n, s in enumerate(stories, 1):
+        res = s.get("resolution")
+        tag = {"ready": "ready", "resume": "in progress (resume)", "open": "Open (needs moves to start)", "past": "not startable", "unknown": "unrecognized status"}[s["kind"]]
+        print(f"{n}. {s['key']} | {s['type']} | {s['status']} | {s['summary']}")
+        if s["kind"] == "past":
+            print(f"   -> already past development ({s['status']}); skipping")
+            continue
+        if res and res[0] == "OK":
+            print(f"   -> {res[1]}  |  dev org {res[2]}  |  {tag}")
+            by_org.setdefault(res[2], []).append(s["key"])
+        elif res and res[0] == "ASK":
+            print(f"   -> project: ASK  |  {tag}")
+            print(f"      {res[2]}")
+            questions.append(f"{s['key']}: which project is this for? candidates: {res[1]}")
+        else:
+            print(f"   -> project: could not be determined ({res[1] if res else 'unknown'})  |  {tag}")
+            questions.append(f"{s['key']}: could not read or classify it ({res[1] if res else '?'}).")
+        if s["kind"] == "open":
+            questions.append(f"{s['key']}: it is Open. I will try Open -> Ready For Dev -> In Progress; if Ready For Dev is blocked, it needs the product owner and I will work it anyway and tell you.")
+        if s["kind"] == "unknown":
+            questions.append(f"{s['key']}: status '{s['status']}' is not one I know how to start. Work it, or skip?")
+        if s["bucket"] == "upcoming":
+            print("   (upcoming sprint)")
+
+    print()
+    if questions:
+        print("QUESTIONS FIRST")
+        for q in questions:
+            print(f"  - {q}")
+        print()
+    if by_org:
+        print("RUN ORDER AND CONTENTION (one story at a time per dev org)")
+        for org, keys in by_org.items():
+            print(f"  {org}: {' -> '.join(keys)}" + ("   (must run one after another)" if len(keys) > 1 else ""))
+        if len(by_org) > 1:
+            print("  Different orgs could run side by side later; today I would run them one at a time.")
+        print()
+    print("Nothing has been started: no branch, no Jira change. Tell me which to begin (default: the first ready one) and answer the questions above.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

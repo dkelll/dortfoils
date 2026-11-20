@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# kiro-unlock: grant a one-time (or short-lived) approval to edit a LOCKED file.
+# Run this yourself in your terminal after reviewing the diff the agent showed you.
+# The agent cannot run it (the guard hook blocks it).
+#
+#   kiro-unlock <path>... [--uses N] [--minutes M]   default: 1 use, 15 minutes
+#   kiro-unlock --org ALIAS [--uses N] [--minutes M]   approve record writes on a qa/uat org (default 3 uses, 30 min)
+#   kiro-unlock --list | --clear
+set -euo pipefail
+GUARD="${KIRO_HOME:-$HOME/.kiro}/hooks/guard-paths.py"
+[ -f "$GUARD" ] || GUARD="${DEV_ENV:-$HOME/dev-env}/.kiro/hooks/guard-paths.py"
+[ $# -gt 0 ] || { sed -n '2,7p' "$0"; exit 2; }
+case "$1" in
+  --list|--clear) exec python3 "$GUARD" "$1" ;;
+  --org) shift; exec python3 "$GUARD" --unlock-org "$@" ;;
+  *) exec python3 "$GUARD" --unlock "$@" ;;
+esac

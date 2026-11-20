@@ -11,15 +11,6 @@
     "Atlassian": {
       "type": "http",
       "url": "https://mcp.atlassian.com/v2/mcp"
-    },
-    "sf-headless360": {
-        "type": "http",
-        "url": "https://api.salesforce.com/platform/mcp/v1/d/orgfarm-88977978f3/platform/headless-360",
-        "oauth": {
-            "clientId": "3MVG9XgkMlifdwVAGerkwWynhd16CAxgYKDD1P5HEYa66fwxQCOnMU0hPBb7nuO8o8JVoSB_3.kHGm4.6cldK",
-            "redirectUri": "http://localhost:7778/oauth/callback",
-            "oauthScopes": ["mcp_api", "refresh_token"]
-        }
     }
   }
 }

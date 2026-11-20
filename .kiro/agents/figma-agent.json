@@ -1,8 +1,10 @@
 {
   "name": "figma-agent",
   "description": "Figma read/write assistant via Figma's Remote MCP Server. Optimized for read-heavy, downstream-of-design use: all read/context tools are pre-approved, while every write tool (canvas edits, file/asset creation, Code Connect mappings, generative plugins/shaders, Weave runs) requires explicit human approval immediately before each call, even when invoked as a sub-agent.",
-  "prompt": "file://~/.kiro/agents/figma-agent.txt",
-  "tools": ["@Figma"],
+  "prompt": "file://./figma-agent.txt",
+  "tools": [
+    "@Figma"
+  ],
   "allowedTools": [
     "@Figma/get_design_context",
     "@Figma/get_metadata",
@@ -76,5 +78,48 @@
       "url": "https://mcp.figma.com/mcp"
     }
   },
-  "welcomeMessage": "Figma agent online. I can freely read design context, components, variables, and assets from anything you have access to. Any write (canvas edits, new files, Code Connect mappings, plugins/shaders, Weave runs) requires your explicit go-ahead before I touch it."
+  "welcomeMessage": "Figma agent online. I can freely read design context, components, variables, and assets from anything you have access to. Any write (canvas edits, new files, Code Connect mappings, plugins/shaders, Weave runs) requires your explicit go-ahead before I touch it.",
+  "permissions": {
+    "rules": [
+      {
+        "capability": "mcp",
+        "match": [
+          "Figma/download_assets",
+          "Figma/get_code_connect_map",
+          "Figma/get_code_connect_suggestions",
+          "Figma/get_context_for_code_connect",
+          "Figma/get_design_context",
+          "Figma/get_figjam",
+          "Figma/get_generative_plugin",
+          "Figma/get_libraries",
+          "Figma/get_metadata",
+          "Figma/get_motion_context",
+          "Figma/get_screenshot",
+          "Figma/get_shader",
+          "Figma/get_variable_defs",
+          "Figma/list_file_shaders",
+          "Figma/list_generative_plugins",
+          "Figma/list_shaders",
+          "Figma/search_design_system",
+          "Figma/weave_get_tool_inputs",
+          "Figma/weave_get_tool_run_output",
+          "Figma/weave_list_tools",
+          "Figma/whoami"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_read",
+        "match": [
+          "./**"
+        ],
+        "effect": "allow"
+      }
+    ]
+  },
+  "kiroUpgrade": {
+    "revision": 2,
+    "fingerprint": "sha256:c4b2387a7cea2f0bff17adb7572a4af21300c10531f4eacc94a015760c20a1b4",
+    "source": "sha256:0f3af6e05951297763adf6fc67288d25c07a55962b90012e4e10f152d6156c8e"
+  }
 }

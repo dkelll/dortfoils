@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""session-digest: condense past Kiro sessions into a short, reviewable digest for knowledge mining. Read-only on the sessions.
+
+  session-digest --cwd-contains moments [--cwd-contains swagives ...] [--since 2026-07-01] [--limit 40] [--out FILE]
+  session-digest --list                      sessions per working-directory name
+
+For each matching session (newest first) it prints: date, folder, title, the first thing the user asked, and the last thing the
+assistant said. That is where durable facts and decisions usually end up. It deliberately reads ONLY user prompts and assistant
+text. Tool results (command output, file contents, query results) are never read, since that is where secrets and live data appear.
+Token-like strings are masked anyway. Output goes to ~/story-runs/_mining/ (outside every repo) unless --out is given.
+
+The digest is raw material. A person reviews proposed entries before anything is added to a project skill.
+Reads both layouts: Kiro v2 (~/.kiro/sessions/cli/<id>.json + .jsonl) and Kiro v3 (~/.kiro/sessions/<workspace>/sess_<id>/session.json + messages.jsonl).
+Env: KIRO_SESSIONS_DIR (v2 dir, default ~/.kiro/sessions/cli), KIRO_SESSIONS_ROOT (v3 root, default ~/.kiro/sessions).
+"""
+import collections
+import glob
+import json
+import os
+import re
+import sys
+
+SESS = os.environ.get("KIRO_SESSIONS_DIR", os.path.expanduser("~/.kiro/sessions/cli"))
+MASKS = [
+    (re.compile(r"(?i)(authorization|bearer|api[_-]?token|password|passwd|secret)(\s*[:=]\s*|\s+)\S{6,}"), r"\1\2***"),
+    (re.compile(r"sid=[A-Za-z0-9%._-]{10,}"), "sid=***"),
+    (re.compile(r"00D[A-Za-z0-9]{12,15}![A-Za-z0-9._]{20,}"), "***SESSION***"),
+    (re.compile(r"(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*\d)[A-Za-z0-9+/_-]{36,}={0,2}"), "***"),
+    (re.compile(r"https?://[^\s)]*\.my\.(?:salesforce|site)\.com/[^\s)]*\?[^\s)]*"), "[org-url-with-query]"),
+]
+
+
+def mask(s):
+    for rx, rep in MASKS:
+        s = rx.sub(rep, s)
+    return s
+
+
+def texts(rec):
+    out = []
+    for c in (rec.get("data") or {}).get("content", []) or []:
+        if isinstance(c, dict) and c.get("kind") == "text" and isinstance(c.get("data"), str):
+            out.append(c["data"])
+    return "\n".join(out).strip()
+
+
+def clip(s, n):
+    s = re.sub(r"\n{3,}", "\n\n", s.strip())
+    return s if len(s) <= n else s[:n].rstrip() + " ..."
+
+
+def load_meta():
+    rows = load_meta_v2()
+    root = os.environ.get("KIRO_SESSIONS_ROOT", os.path.expanduser("~/.kiro/sessions"))
+    for f in glob.glob(os.path.join(root, "*", "sess_*", "session.json")):          # Kiro v3 layout
+        try:
+            with open(f, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        wp = (d.get("workspacePaths") or d.get("rootPaths") or [""])
+        if isinstance(d, dict) and d.get("id") and wp:
+            rows.append({"session_id": d["id"], "cwd": wp[0] if isinstance(wp[0], str) else str(wp[0]), "created_at": d.get("createdAt"),
+                         "updated_at": d.get("lastModifiedAt"), "title": d.get("title"), "_v3_dir": os.path.dirname(f)})
+    return rows
+
+
+def load_meta_v2():
+    rows = []
+    for f in glob.glob(os.path.join(SESS, "*.json")):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("cwd") and d.get("session_id"):
+            rows.append(d)
+    return rows
+
+
+def base(cwd):
+    return os.path.basename(cwd.rstrip("/")) or cwd
+
+
+def digest_one_v3(meta):
+    first_prompt, last_answer = "", ""
+    try:
+        with open(os.path.join(meta["_v3_dir"], "messages.jsonl"), encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    p = json.loads(line).get("payload") or {}
+                except ValueError:
+                    continue
+                t = p.get("content")
+                if not isinstance(t, str) or not t.strip():
+                    continue
+                if p.get("type") == "user" and not first_prompt:
+                    first_prompt = t.strip()
+                elif p.get("type") == "assistant":
+                    last_answer = t.strip()
+    except OSError:
+        pass
+    return first_prompt, last_answer
+
+
+def digest_one(meta):
+    if meta.get("_v3_dir"):
+        return digest_one_v3(meta)
+    first_prompt, last_answer = "", ""
+    try:
+        with open(os.path.join(SESS, meta["session_id"] + ".jsonl"), encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                k = r.get("kind") if isinstance(r, dict) else None
+                if k == "Prompt" and not first_prompt:
+                    first_prompt = texts(r)
+                elif k == "AssistantMessage":
+                    t = texts(r)
+                    if t:
+                        last_answer = t
+    except OSError:
+        pass
+    return first_prompt, last_answer
+
+
+def main(argv):
+    subs, since, limit, out, listing = [], None, 40, None, False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--cwd-contains" and i + 1 < len(argv):
+            subs.append(argv[i + 1].lower()); i += 2
+        elif a == "--since" and i + 1 < len(argv):
+            since = argv[i + 1]; i += 2
+        elif a == "--limit" and i + 1 < len(argv):
+            limit = int(argv[i + 1]); i += 2
+        elif a == "--out" and i + 1 < len(argv):
+            out = argv[i + 1]; i += 2
+        elif a == "--list":
+            listing = True; i += 1
+        else:
+            print(__doc__)
+            return 0 if a in ("-h", "--help") else 2
+    metas = load_meta()
+    if listing:
+        for name, n in collections.Counter(base(m["cwd"]) for m in metas).most_common():
+            print(f"{n:5d}  {name}")
+        return 0
+    if not subs:
+        print(__doc__)
+        return 2
+    sel = [m for m in metas if any(s in base(m["cwd"]).lower() for s in subs)]
+    if since:
+        sel = [m for m in sel if str(m.get("updated_at") or m.get("created_at") or "") >= since]
+    sel.sort(key=lambda m: str(m.get("updated_at") or ""), reverse=True)
+    total, sel = len(sel), sel[:limit]
+    lines = [f"# Session digest: {', '.join(subs)}", f"{total} matching sessions, showing the newest {len(sel)}. Raw material for review; not yet knowledge.", ""]
+    for m in sel:
+        fp, la = digest_one(m)
+        date = str(m.get("updated_at") or m.get("created_at") or "")[:10]
+        lines += [f"## {date}  {base(m['cwd'])}  -  {mask(m.get('title') or '(untitled)')}", f"session: {m['session_id']}",
+                  "**Asked:** " + mask(clip(fp, 450) or "(none)"), "", "**Ended with:** " + mask(clip(la, 900) or "(none)"), ""]
+    text = "\n".join(lines)
+    if out is None:
+        outdir = os.path.join(os.path.expanduser("~"), "story-runs", "_mining")
+        os.makedirs(outdir, mode=0o700, exist_ok=True)
+        out = os.path.join(outdir, "-".join(re.sub(r"[^a-z0-9]+", "", s) for s in subs) + ".md")
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    print(f"wrote {out}: {len(sel)} of {total} sessions, {len(text)} characters")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

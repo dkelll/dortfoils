@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""sf-loop: one rinse-and-repeat iteration of the dev test loop. Never commits, never touches any org except the project's DEV org.
+
+  sf-loop run KEY --project ID --tests A,B [--source-dir PATH ...] [--manifest FILE] [--no-deploy]
+               [--pmd-ruleset FILE [--pmd-changed | --pmd-files F,F]] [--repo DIR]
+  sf-loop status KEY            show iterations used and the latest result
+  sf-loop reset KEY             clear the iteration counter (the user runs this, not the agent)
+
+An iteration = deploy to dev  ->  run the named Apex tests with coverage  ->  PMD on the changed Apex files.
+Results land in ~/story-runs/KEY/loop-N/ (deploy.json, tests.json, pmd.json) and ~/story-runs/KEY/loop-latest.json.
+The loop is capped (SF_LOOP_CAP, default 5). At the cap: stop, report what is still failing, and ask the user.
+Exit: 0 GREEN, 1 not green (details printed), 2 usage / refused, 3 cap reached, 70 environment problem (org not authenticated, sf missing).
+Env: SF_BIN, PMD_BIN (tests), STORY_RUNS_DIR, KIRO_PROJECTS, SF_LOOP_CAP.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kiro_git as K
+
+ROOT = os.environ.get("STORY_RUNS_DIR", os.path.expanduser("~/story-runs"))
+CAP = int(os.environ.get("SF_LOOP_CAP", "5"))
+SF = os.environ.get("SF_BIN", "sf")
+PMD = os.environ.get("PMD_BIN", "pmd")
+
+
+class Refused(Exception):
+    def __init__(self, msg, code=2):
+        super().__init__(msg)
+        self.code = code
+
+
+def parse(argv):
+    o = {"project": None, "tests": [], "src": [], "manifest": None, "deploy": True, "ruleset": None, "changed": False,
+         "pmd_files": [], "repo": os.getcwd()}
+    pos, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        nxt = argv[i + 1] if i + 1 < len(argv) else None
+        if a == "--project" and nxt:
+            o["project"] = nxt; i += 2
+        elif a == "--tests" and nxt:
+            o["tests"] += [t for t in nxt.split(",") if t]; i += 2
+        elif a == "--source-dir" and nxt:
+            o["src"].append(nxt); i += 2
+        elif a == "--manifest" and nxt:
+            o["manifest"] = nxt; i += 2
+        elif a == "--no-deploy":
+            o["deploy"] = False; i += 1
+        elif a == "--pmd-ruleset" and nxt:
+            o["ruleset"] = nxt; i += 2
+        elif a == "--pmd-changed":
+            o["changed"] = True; i += 1
+        elif a == "--pmd-files" and nxt:
+            o["pmd_files"] += [f for f in nxt.split(",") if f]; i += 2
+        elif a == "--repo" and nxt:
+            o["repo"] = nxt; i += 2
+        elif a.startswith("--"):
+            raise Refused(f"unknown argument {a}")
+        else:
+            pos.append(a); i += 1
+    return pos, o
+
+
+def run(cmd, timeout=3600):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise Refused(f"{cmd[0]} is not installed or not on PATH", 70)
+    except subprocess.TimeoutExpired:
+        raise Refused(f"{' '.join(cmd[:3])} timed out after {timeout}s", 1)
+    return r
+
+
+def js(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        m = re.search(r"\{.*\}", text or "", re.S)
+        try:
+            return json.loads(m.group(0)) if m else {}
+        except ValueError:
+            return {}
+
+
+def state_path(key):
+    return os.path.join(ROOT, key, "loop.json")
+
+
+def load_state(key):
+    try:
+        with open(state_path(key)) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {"iterations": 0}
+
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        json.dump(data, fh, indent=2)
+
+
+def dev_alias(reg, pid):
+    if pid not in reg["projects"]:
+        raise Refused(f"unknown project '{pid}'. Known: {', '.join(reg['projects'])}. Use `kiro-project resolve` (and ask the user if it says ASK).")
+    alias = reg["projects"][pid]["orgs"]["dev"]
+    if K.org_env(reg, alias) != "dev":
+        raise Refused(f"registry says '{alias}' is not a dev org. Refusing.")
+    return alias
+
+
+def check_authed(alias):
+    r = run([SF, "alias", "list", "--json"], 60)
+    names = {x.get("alias") for x in js(r.stdout).get("result", []) if isinstance(x, dict)}
+    if alias not in names:
+        raise Refused(f"org alias '{alias}' is not authenticated on this machine. Ask the user to log in: sf org login web --alias {alias}", 70)
+
+
+def step_deploy(o, alias, d):
+    cmd = [SF, "project", "deploy", "start", "--target-org", alias, "--json", "--wait", "30"]
+    if o["manifest"]:
+        cmd += ["--manifest", o["manifest"]]
+    for s in o["src"]:
+        cmd += ["--source-dir", s]
+    if not o["manifest"] and not o["src"]:
+        raise Refused("deploy needs --source-dir PATH (or --manifest FILE), or pass --no-deploy to only run tests")
+    r = run(cmd)
+    data = js(r.stdout)
+    save_json(os.path.join(d, "deploy.json"), data or {"raw": (r.stdout + r.stderr)[-4000:]})
+    res = data.get("result", {}) or {}
+    fails = (res.get("details", {}) or {}).get("componentFailures") or []
+    if isinstance(fails, dict):
+        fails = [fails]
+    ok = r.returncode == 0 and res.get("success", data.get("status") == 0) is not False
+    return {"ok": bool(ok), "status": res.get("status") or data.get("name") or ("Succeeded" if ok else "Failed"),
+            "components": res.get("numberComponentsDeployed"),
+            "failures": [f"{f.get('fullName') or f.get('componentType')}" + (f":{f.get('lineNumber')}" if f.get("lineNumber") else "") + f" - {f.get('problem')}" for f in fails][:20],
+            "message": None if ok else (data.get("message") or (r.stderr or "").strip()[-300:] or None)}
+
+
+def step_tests(o, alias, d):
+    cmd = [SF, "apex", "run", "test", "--target-org", alias, "--result-format", "json", "--code-coverage", "--synchronous",
+           "--wait", "30", "--output-dir", os.path.join(d, "tests")]
+    for t in o["tests"]:
+        cmd += ["--tests", t]
+    r = run(cmd)
+    data = js(r.stdout)
+    save_json(os.path.join(d, "tests.json"), data or {"raw": (r.stdout + r.stderr)[-4000:]})
+    res = data.get("result", {}) or {}
+    summ = res.get("summary", {}) or {}
+    tests = res.get("tests", []) or []
+    failed = [f"{t.get('FullName') or t.get('MethodName')}: {(t.get('Message') or '').strip()[:200]}" for t in tests
+              if t.get("Outcome") in ("Fail", "CompileFail")]
+    cov = (res.get("coverage", {}) or {}).get("coverage", []) or []
+    low = [f"{c.get('name')} {c.get('percentage')}" for c in cov if c.get("percentage") and int(str(c["percentage"]).rstrip("%") or 0) < 75]
+    ran = int(summ.get("testsRan", len(tests)) or 0)
+    ok = r.returncode == 0 and not failed and ran > 0 and summ.get("outcome", "Passed") in ("Passed", "Completed")
+    return {"ok": bool(ok), "ran": ran, "passing": summ.get("passing"), "failing": summ.get("failing", len(failed)),
+            "failed": failed[:20], "run_coverage": summ.get("testRunCoverage"), "org_coverage": summ.get("orgWideCoverage"),
+            "classes_under_75": low[:20],
+            "message": None if ok else ("no tests ran" if ran == 0 else None)}
+
+
+def changed_apex(repo, reg):
+    top = K.toplevel(repo)
+    if not top:
+        return []
+    base = f"origin/{reg['default_branch']}"
+    names = set(K.git(top, "diff", "--name-only", base).stdout.split())
+    names |= set(K.git(top, "ls-files", "--others", "--exclude-standard").stdout.split())
+    return [os.path.join(top, n) for n in sorted(names) if n.endswith((".cls", ".trigger")) and os.path.isfile(os.path.join(top, n))]
+
+
+def step_pmd(o, reg, d):
+    files = [os.path.abspath(f) for f in o["pmd_files"]] or (changed_apex(o["repo"], reg) if o["changed"] else [])
+    if not files:
+        return {"ok": True, "skipped": "no changed Apex files to analyze"}
+    if not os.path.isfile(o["ruleset"]):
+        raise Refused(f"PMD ruleset not found: {o['ruleset']}")
+    r = run([PMD, "check", "-d", ",".join(files), "-R", o["ruleset"], "-f", "json", "--no-cache"], 900)
+    data = js(r.stdout)
+    save_json(os.path.join(d, "pmd.json"), data or {"raw": (r.stdout + r.stderr)[-4000:]})
+    if r.returncode not in (0, 4):
+        return {"ok": False, "message": f"PMD failed to run (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}"}
+    viol = [(f.get("filename", ""), v) for f in data.get("files", []) for v in f.get("violations", [])]
+    return {"ok": not viol, "files": len(files), "violations": len(viol),
+            "findings": [f"{os.path.basename(fn)}:{v.get('beginline')} {v.get('rule')} - {v.get('description')}" for fn, v in viol][:25]}
+
+
+def cmd_run(key, o):
+    key = K.valid_key(key)
+    if not o["project"]:
+        raise Refused("--project is required (use `kiro-project resolve`; if it says ASK, ask the user)")
+    if not o["tests"]:
+        raise Refused("--tests A,B is required: name the Apex test classes that cover this change")
+    reg = K.load_registry()
+    alias = dev_alias(reg, o["project"])
+    st = load_state(key)
+    if st["iterations"] >= CAP:
+        print(f"CAP REACHED: {st['iterations']} of {CAP} iterations used for {key}. Stop. Report what is still failing "
+              f"(sf-loop status {key}) and ask the user how to proceed.", file=sys.stderr)
+        return 3
+    check_authed(alias)
+    n = st["iterations"] + 1
+    d = os.path.join(ROOT, key, f"loop-{n}")
+    os.makedirs(d, exist_ok=True)
+    st["iterations"] = n
+    save_json(state_path(key), st)                    # count the attempt even if it crashes
+    out = {"iteration": n, "cap": CAP, "alias": alias, "project": o["project"], "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    try:                                    # which code this run tested; kiro-commit refuses if the files changed afterwards
+        top = K.toplevel(o["repo"])
+        out["fingerprint"] = K.tree_fingerprint(top, f"origin/{reg['default_branch']}") if top and K.registered_projects(top, reg) else None
+    except Exception:
+        out["fingerprint"] = None
+    out["deploy"] = step_deploy(o, alias, d) if o["deploy"] else {"ok": True, "skipped": "--no-deploy"}
+    out["tests"] = step_tests(o, alias, d) if out["deploy"]["ok"] else {"ok": False, "skipped": "deploy failed"}
+    out["pmd"] = step_pmd(o, reg, d) if (o["ruleset"] and out["deploy"]["ok"]) else {"ok": True, "skipped": "no --pmd-ruleset" if not o["ruleset"] else "deploy failed"}
+    out["green"] = bool(out["deploy"]["ok"] and out["tests"]["ok"] and out["pmd"]["ok"])
+    out["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    save_json(os.path.join(d, "summary.json"), out)
+    save_json(os.path.join(ROOT, key, "loop-latest.json"), out)
+    print_summary(key, out)
+    return 0 if out["green"] else 1
+
+
+def print_summary(key, o):
+    print(f"sf-loop {key}  iteration {o['iteration']}/{o['cap']}  org {o['alias']} ({o['project']})  ->  {'GREEN' if o['green'] else 'NOT GREEN'}")
+    d, t, p = o["deploy"], o["tests"], o["pmd"]
+    print(f"  deploy: {'ok' if d['ok'] else 'FAILED'}" + (f" ({d['skipped']})" if d.get("skipped") else f" ({d.get('status')}, {d.get('components')} components)"))
+    for f in d.get("failures", []):
+        print(f"    - {f}")
+    if d.get("message"):
+        print(f"    {d['message']}")
+    if t.get("skipped"):
+        print(f"  tests:  skipped ({t['skipped']})")
+    else:
+        print(f"  tests:  {'ok' if t['ok'] else 'FAILED'}  ran {t['ran']}, passing {t['passing']}, failing {t['failing']}; run coverage {t.get('run_coverage')}, org {t.get('org_coverage')}")
+        for f in t.get("failed", []):
+            print(f"    - {f}")
+        if t.get("classes_under_75"):
+            print(f"    classes under 75% coverage: {', '.join(t['classes_under_75'])}")
+        if t.get("message"):
+            print(f"    {t['message']}")
+    if p.get("skipped"):
+        print(f"  pmd:    skipped ({p['skipped']})")
+    else:
+        print(f"  pmd:    {'ok' if p['ok'] else 'FINDINGS'}  {p.get('violations', 0)} violation(s) in {p.get('files', 0)} file(s)")
+        for f in p.get("findings", []):
+            print(f"    - {f}")
+        if p.get("message"):
+            print(f"    {p['message']}")
+    print(f"  logs:   {os.path.join(ROOT, key, 'loop-%d' % o['iteration'])}")
+    if not o["green"] and o["iteration"] >= o["cap"]:
+        print(f"  CAP REACHED. Stop and report to the user.")
+
+
+def cmd_status(key):
+    key = K.valid_key(key)
+    st = load_state(key)
+    print(f"{key}: {st['iterations']} of {CAP} iterations used")
+    try:
+        print_summary(key, json.load(open(os.path.join(ROOT, key, "loop-latest.json"))))
+    except (OSError, ValueError):
+        print("no result yet")
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    try:
+        pos, o = parse(argv[1:])
+        if argv[0] == "run" and len(pos) == 1:
+            return cmd_run(pos[0], o)
+        if argv[0] == "status" and len(pos) == 1:
+            return cmd_status(pos[0])
+        if argv[0] == "reset" and len(pos) == 1:
+            save_json(state_path(K.valid_key(pos[0])), {"iterations": 0})
+            print(f"iteration counter for {pos[0].upper()} reset to 0")
+            return 0
+        print(__doc__)
+        return 2
+    except Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return e.code
+    except K.GitError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

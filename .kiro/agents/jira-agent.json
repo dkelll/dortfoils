@@ -1,36 +1,135 @@
 {
   "name": "jira-agent",
-  "description": "Jira work-management assistant driving the `jira` CLI — view work items, feature rollups, and releases (fix versions), plus transitions and comments on request.",
-  "prompt": "file://~/.kiro/agents/jira-agent.txt",
+  "description": "Jira work-management assistant driving the `jira` CLI. Reads work items (rich view keeps strikethrough), feature rollups and releases. Writes are limited to comments, attachments and three status transitions on the active story. Missing Jira access is a hard stop.",
+  "prompt": "file://./jira-agent.txt",
   "tools": [
-    "fs_read",
-    "fs_write",
-    "execute_bash",
-    "grep",
-    "glob",
     "code",
+    "glob",
+    "grep",
+    "read",
+    "shell",
     "todo_list",
-    "web_search",
+    "web",
     "web_fetch",
-    "subagent"
+    "web_search",
+    "write"
   ],
   "allowedTools": [
     "fs_read",
     "grep",
     "glob",
-    "code",
-    "subagent"
+    "code"
   ],
   "toolsSettings": {
     "execute_bash": {
       "allowedCommands": [
-        "^jira (sprint|upcoming|view|feature|releases|release|help)( .*)?$"
+        "^jira (sprint|upcoming|releases|preflight|help)$",
+        "^jira (view|feature) [A-Za-z][A-Za-z0-9]+-[0-9]+( --rich)?$",
+        "^jira ac-get [A-Za-z][A-Za-z0-9]+-[0-9]+( --json)?$",
+        "^jira release [A-Za-z0-9._-]+$",
+        "^jira status [A-Za-z][A-Za-z0-9]+-[0-9]+$",
+        "^jira status [A-Za-z][A-Za-z0-9]+-[0-9]+ (\"Ready For Dev\"|\"In Progress\"|\"Code Review\"|'Ready For Dev'|'In Progress'|'Code Review')$",
+        "^jira comment [A-Za-z][A-Za-z0-9]+-[0-9]+ --file [A-Za-z0-9_./~-]+( --embed)?$",
+        "^jira attach [A-Za-z][A-Za-z0-9]+-[0-9]+ [A-Za-z0-9_./~-]*story-runs/[A-Za-z0-9_./-]+\\.(png|jpg|jpeg|gif|txt|log|md)$",
+        "^jira ac-set [A-Za-z][A-Za-z0-9]+-[0-9]+ --md-file [A-Za-z0-9_./~-]+$"
       ],
       "autoAllowReadonly": true
     },
-    "subagent": {
-      "trustedAgents": ["sf-dev"]
+    "fs_write": {
+      "allowedPaths": [
+        "~/story-runs/**"
+      ]
     }
   },
-  "welcomeMessage": "Jira agent online. Want a work item, a feature rollup, or a release report?"
+  "hooks": [
+    {
+      "name": "preToolUse-0",
+      "trigger": "preToolUse",
+      "matcher": "*",
+      "action": {
+        "type": "command",
+        "command": "python3 ~/.kiro/hooks/guard-paths.py"
+      },
+      "timeout": 10
+    },
+    {
+      "name": "preToolUse-1",
+      "trigger": "preToolUse",
+      "matcher": "execute_bash",
+      "action": {
+        "type": "command",
+        "command": "python3 ~/.kiro/hooks/jira-gate.py"
+      },
+      "timeout": 10
+    }
+  ],
+  "welcomeMessage": "Jira agent online. Want a work item, a feature rollup, or a release report?",
+  "permissions": {
+    "rules": [
+      {
+        "capability": "shell",
+        "match": [
+          "jira sprint",
+          "jira upcoming",
+          "jira releases",
+          "jira preflight",
+          "jira help",
+          "jira view *-*",
+          "jira feature *-*",
+          "jira ac-get *-*",
+          "jira release *",
+          "jira status *-*",
+          "jira status *-* \"Ready For Dev\"",
+          "jira status *-* \"In Progress\"",
+          "jira status *-* \"Code Review\"",
+          "jira comment *-* --file *",
+          "jira attach *-* *story-runs/*.png",
+          "jira attach *-* *story-runs/*.jpg",
+          "jira attach *-* *story-runs/*.jpeg",
+          "jira attach *-* *story-runs/*.gif",
+          "jira attach *-* *story-runs/*.txt",
+          "jira attach *-* *story-runs/*.log",
+          "jira attach *-* *story-runs/*.md"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_write",
+        "match": [
+          "~/story-runs/**"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_read",
+        "effect": "allow"
+      },
+      {
+        "capability": "skill",
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "effect": "deny",
+        "match": [
+          "jira status *-* Done",
+          "jira status *-* \"Done\"",
+          "jira status *-* Closed",
+          "jira status *-* Resolved",
+          "jira ac-set *--apply*",
+          "jira ac-set * --apply",
+          "jira delete *",
+          "jira * --apply*"
+        ]
+      }
+    ],
+    "policies": [
+      "read-only-shell"
+    ]
+  },
+  "kiroUpgrade": {
+    "revision": 2,
+    "fingerprint": "sha256:7bb81a231e277d0e9d65552055891360dce16f46292d2ce58580e74b66f98a77",
+    "source": "sha256:6deac098b89638b3d7505cf4819ab49930cd40068182bc7f36374467b34c86b9"
+  }
 }

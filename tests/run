@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Run every tests/test_*.sh (or those matching the optional filter). Exit non-zero on any failure.
+# Usage: tests/run [name-filter]
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+filter="${1:-}"
+failed=0
+for t in "$HERE"/test_*.sh; do
+  [ -e "$t" ] || continue
+  case "$(basename "$t")" in *"$filter"*) ;; *) continue ;; esac
+  echo "== $(basename "$t")"
+  bash "$t" || failed=$((failed + 1))
+done
+if [ "$failed" -eq 0 ]; then echo "ALL PASSED"; else echo "$failed test file(s) FAILED"; exit 1; fi

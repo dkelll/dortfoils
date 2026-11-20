@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""story-evidence: the gate between "I think it passes" and "Code Review".
+
+  story-evidence init KEY            read the story's Acceptance Criteria from Jira and write ~/story-runs/KEY/acs.json (skeleton)
+  story-evidence check KEY           verify the evidence; writes gate.json {passed, reasons}. Exit 0 passed, 1 not passed.
+  story-evidence post KEY            (only if the gate passed) attach the screenshots and post the AC evidence table to the story
+  story-evidence transition KEY [--repo DIR]
+                                     (only if the gate passed, the evidence was posted, and the branch is pushed) move the story to Code Review
+
+acs.json (the agent fills in verdicts):
+  {"key": "CEO-1", "acs": [{"n": 1, "text": "...", "verdict": "pass|fail|unverified", "ui": true,
+                            "tests": ["FooTest.bar"], "shots": ["CEO-1-AC1-case-list.png"], "note": "..."}]}
+
+The gate passes only when ALL of these hold:
+  - the latest sf-loop iteration is green (deploy ok, tests ok with at least one test run, PMD ok)
+  - every active acceptance criterion has verdict "pass" (anything unverified, such as an email or async job, blocks and is reported)
+  - every criterion cites evidence; every "ui" criterion cites at least one screenshot
+  - every cited test is a PASSING test in the sf-loop test log (the claim is checked against the log, not trusted)
+  - every cited screenshot is in the ui-shot manifest, exists, matches its sha256, belongs to that criterion, and all its text assertions passed
+gate.json has two flags: code_tested (latest sf-loop green, at least one test ran; kiro-commit needs this plus a matching file fingerprint)
+and passed (everything above; the Code Review transition needs this). An unverifiable criterion therefore blocks Code Review, not the push.
+gate.json, posted.json, loop-*/ and the shot manifest are LOCKED against the agent; only the tools write them.
+Env: STORY_RUNS_DIR, JIRA_BIN (tests).
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import kiro_git as K
+
+ROOT = os.environ.get("STORY_RUNS_DIR", os.path.expanduser("~/story-runs"))
+JIRA = os.environ.get("JIRA_BIN") or os.path.join(HERE, "jira")
+
+
+def jira(*args):
+    return subprocess.run([JIRA, *args], capture_output=True, text=True)
+
+
+def kdir(key):
+    return os.path.join(ROOT, key)
+
+
+def load(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+
+
+def dump(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+
+
+def sha(path):
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def passing_tests(key, loop):
+    """(set of 'Class.method' that passed, set of classes/tests with any failure) from the latest sf-loop iteration's tests.json."""
+    data = load(os.path.join(kdir(key), f"loop-{loop['iteration']}", "tests.json"), {})
+    tests = (data.get("result", {}) or {}).get("tests", []) or []
+    ok, bad = set(), set()
+    for t in tests:
+        name = t.get("FullName") or f"{(t.get('ApexClass') or {}).get('Name')}.{t.get('MethodName')}"
+        if t.get("Outcome") == "Pass":
+            ok.add(name)
+        else:
+            bad.add(name)
+            bad.add(name.split(".")[0])
+    return ok, bad
+
+
+# ---------------------------------------------------------------------------------------------- init
+def cmd_init(key):
+    r = jira("ac-get", key, "--json")
+    if r.returncode != 0:
+        sys.stderr.write(r.stdout + r.stderr)
+        return r.returncode            # 70 = hard stop: pass it straight through
+    try:
+        ac = json.loads(r.stdout)
+    except ValueError:
+        print("This story has no Acceptance Criteria content. Ask the user how it should be verified.", file=sys.stderr)
+        return 1
+    import jira_core as C
+    _, ctx = C.render_adf(ac)
+    active = [t for st, t, _ in ctx.blocks if st == "ACTIVE"]
+    struck = [t for st, t, _ in ctx.blocks if st in ("STRUCK", "PARTIAL")]
+    path = os.path.join(kdir(key), "acs.json")
+    prev_by_text = {a.get("text"): a for a in (load(path, {}) or {}).get("acs", [])}
+    acs = []
+    for i, t in enumerate(active, 1):
+        prev = prev_by_text.get(t, {})
+        acs.append({"n": i, "text": t, "verdict": prev.get("verdict", "unverified"), "ui": prev.get("ui", False),
+                    "tests": prev.get("tests", []), "shots": prev.get("shots", []), "note": prev.get("note", "")})
+    dump(path, {"key": key, "source": "jira", "struck_not_required": struck, "acs": acs})
+    print(f"wrote {path}: {len(acs)} active criteria, {len(struck)} struck-through (rejected, not required)")
+    for a in acs:
+        print(f"  AC{a['n']}: {a['text'][:110]}")
+    print(f"Fill in verdict (pass|fail|unverified), ui (true if it needs a screenshot), tests, shots. Then: story-evidence check {key}")
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------- check
+def run_checks(key):
+    reasons, d = [], kdir(key)
+    loop = load(os.path.join(d, "loop-latest.json"))
+    if not loop:
+        reasons.append("no sf-loop result: run sf-loop and get a green iteration first")
+    else:
+        if not loop.get("green"):
+            reasons.append(f"latest sf-loop iteration {loop.get('iteration')} is NOT green")
+        if (loop.get("tests") or {}).get("ran", 0) < 1:
+            reasons.append("the latest sf-loop iteration ran zero tests")
+    doc = load(os.path.join(d, "acs.json"))
+    acs = (doc or {}).get("acs") or []
+    if not doc:
+        reasons.append(f"acs.json is missing: run `story-evidence init {key}`")
+    elif not acs:
+        reasons.append("acs.json lists no acceptance criteria")
+    manifest = {os.path.basename(s["file"]): s for s in (load(os.path.join(d, "shots", "manifest.json"), {}) or {}).get("shots", [])}
+    ok_tests, bad_tests = passing_tests(key, loop) if loop else (set(), set())
+    seen = set()
+    for a in acs:
+        n, tag = a.get("n"), f"AC{a.get('n')}"
+        if not isinstance(n, int) or n in seen:
+            reasons.append(f"{tag}: criterion numbers must be unique integers")
+            continue
+        seen.add(n)
+        if a.get("verdict") != "pass":
+            reasons.append(f"{tag}: verdict is '{a.get('verdict')}', not pass ({a.get('note') or 'no reason given'})")
+            continue
+        tests, shots = a.get("tests") or [], a.get("shots") or []
+        if not tests and not shots:
+            reasons.append(f"{tag}: marked pass but cites no test and no screenshot")
+            continue
+        if a.get("ui") and not shots:
+            reasons.append(f"{tag}: is a UI criterion but cites no screenshot")
+        for t in tests:
+            if "." in t:
+                if t not in ok_tests:
+                    reasons.append(f"{tag}: test {t} is not a passing test in the sf-loop log")
+            elif not any(x.startswith(t + ".") for x in ok_tests) or t in bad_tests:
+                reasons.append(f"{tag}: test class {t} has no passing tests in the sf-loop log, or has failures")
+        for s in shots:
+            m, p = manifest.get(s), os.path.join(d, "shots", s)
+            if not m:
+                reasons.append(f"{tag}: screenshot {s} is not in the ui-shot manifest (only ui-shot output counts)")
+            elif not os.path.isfile(p):
+                reasons.append(f"{tag}: screenshot {s} is missing on disk")
+            elif sha(p) != m.get("sha256"):
+                reasons.append(f"{tag}: screenshot {s} changed after capture (checksum mismatch)")
+            elif m.get("ac") != n:
+                reasons.append(f"{tag}: screenshot {s} was captured for AC{m.get('ac')}, not AC{n}")
+            elif any(not x.get("ok") for x in m.get("assertions", [])):
+                reasons.append(f"{tag}: screenshot {s} has a failed text assertion")
+    return reasons, loop, doc
+
+
+def cmd_check(key):
+    reasons, loop, doc = run_checks(key)
+    code_ok = bool(loop) and bool(loop.get("green")) and (loop.get("tests") or {}).get("ran", 0) >= 1
+    gate = {"key": key, "passed": not reasons, "code_tested": code_ok, "reasons": reasons, "checked": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "loop_iteration": (loop or {}).get("iteration"), "alias": (loop or {}).get("alias"), "acs": len((doc or {}).get("acs") or []),
+            "fingerprint": (loop or {}).get("fingerprint")}
+    dump(os.path.join(kdir(key), "gate.json"), gate)
+    if gate["passed"]:
+        print(f"GATE PASSED for {key}: {gate['acs']} criteria, all verified (sf-loop iteration {gate['loop_iteration']} on {gate['alias']}).")
+        return 0
+    print(f"GATE NOT PASSED for {key}. Do not post evidence and do not move the story:")
+    for r in reasons:
+        print(f"  - {r}")
+    print("Report these gaps to the user. Do not mark a criterion as pass without evidence.")
+    return 1
+
+
+# ---------------------------------------------------------------------------------------------- post
+def cell(s):
+    return " ".join(str(s).split()).replace("|", "\\|")
+
+
+def build_comment(key, doc, loop, shots):
+    t, pmd = loop.get("tests", {}), loop.get("pmd", {})
+    lines = [f"## Verification for {key}", "",
+             f"Tested in **{loop.get('alias')}** (dev). sf-loop iteration {loop.get('iteration')}: {t.get('ran')} tests ran, {t.get('failing', 0)} failing, "
+             f"run coverage {t.get('run_coverage')}; PMD {'clean' if pmd.get('ok') else 'findings'}.", "",
+             "| AC | Criterion | Evidence | Verdict |", "|---|---|---|---|"]
+    for a in doc["acs"]:
+        ev = []
+        if a.get("tests"):
+            ev.append("Tests: " + ", ".join(a["tests"]))
+        if a.get("shots"):
+            ev.append("Screenshots: " + ", ".join(a["shots"]))
+        if a.get("note"):
+            ev.append(a["note"])
+        lines.append(f"| {a['n']} | {cell(a['text'])} | {cell('; '.join(ev))} | Pass |")
+    if doc.get("struck_not_required"):
+        lines += ["", "Struck-through (rejected) criteria were not tested:"] + [f"- ~~{cell(s)}~~" for s in doc["struck_not_required"]]
+    lines += [""] + [f"![{s}]({s})" for s in shots]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def cmd_post(key, force=False):
+    if cmd_check(key) != 0:
+        return 1
+    d = kdir(key)
+    doc, loop = load(os.path.join(d, "acs.json")), load(os.path.join(d, "loop-latest.json"))
+    shots = sorted({s for a in doc["acs"] for s in a.get("shots", [])})
+    posted_path = os.path.join(d, "posted.json")
+    posted = load(posted_path, {"attached": [], "comment": False})
+    if posted.get("comment") and not force:
+        print(f"Evidence for {key} was already posted ({posted.get('when')}). Use --force to post again.")
+        return 0
+    for s in shots:
+        if s in posted["attached"]:
+            continue
+        r = jira("attach", key, os.path.join(d, "shots", s))
+        sys.stdout.write(r.stdout)
+        if r.returncode != 0:
+            sys.stderr.write(r.stderr)
+            return r.returncode
+        posted["attached"].append(s)
+        dump(posted_path, posted)
+    cpath = os.path.join(d, "evidence-comment.md")
+    with open(cpath, "w", encoding="utf-8") as fh:
+        fh.write(build_comment(key, doc, loop, shots))
+    r = jira("comment", key, "--file", cpath, *(["--embed"] if shots else []))
+    sys.stdout.write(r.stdout)
+    sys.stderr.write(r.stderr)
+    if r.returncode != 0:
+        return r.returncode
+    posted.update({"comment": True, "when": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    dump(posted_path, posted)
+    print(f"OK: evidence posted to {key} ({len(shots)} screenshot(s) attached, comment with AC table).")
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------- transition
+def cmd_transition(key, repo):
+    d = kdir(key)
+    gate, posted = load(os.path.join(d, "gate.json")), load(os.path.join(d, "posted.json"), {})
+    if not gate or not gate.get("passed"):
+        print("REFUSED: the evidence gate has not passed. Run `story-evidence check` and fix what it lists.", file=sys.stderr)
+        return 1
+    if not posted.get("comment"):
+        print(f"REFUSED: the evidence has not been posted yet. Run `story-evidence post {key}`.", file=sys.stderr)
+        return 1
+    try:
+        top, reg = K.need_registered_repo(repo)
+        branch = K.story_branch(reg, key)
+        local = K.git(top, "rev-parse", branch).stdout.strip()
+        remote = K.git(top, "rev-parse", f"origin/{branch}").stdout.strip()
+        if not local or local != remote:
+            print(f"REFUSED: {branch} is not pushed (local {local[:7] or '-'} vs origin {remote[:7] or '-'}). Commit and push with kiro-commit first.", file=sys.stderr)
+            return 1
+    except K.GitError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 1
+    r = jira("status", key, "Code Review")
+    sys.stdout.write(r.stdout)
+    sys.stderr.write(r.stderr)
+    return r.returncode
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    if len(argv) < 2:
+        print(__doc__)
+        return 2
+    cmd = argv[0]
+    try:
+        key = K.valid_key(argv[1])
+        if cmd == "init":
+            return cmd_init(key)
+        if cmd == "check":
+            return cmd_check(key)
+        if cmd == "post":
+            return cmd_post(key, "--force" in argv)
+        if cmd == "transition":
+            return cmd_transition(key, argv[argv.index("--repo") + 1] if "--repo" in argv else os.getcwd())
+    except K.GitError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 2
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

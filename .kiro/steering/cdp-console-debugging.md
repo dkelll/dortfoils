@@ -1,3 +1,7 @@
+---
+inclusion: manual
+---
+
 # CDP Browser Console Debugging
 
 ## Overview

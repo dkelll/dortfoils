@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""ui-shot: capture acceptance-criteria screenshots of a project's DEV org with headless Chrome (CDP; no Playwright needed).
+
+  ui-shot KEY --project ID --steps FILE.json [--login org|password|none] [options]
+  ui-shot KEY --project ID --page /lightning/o/Case/list --ac 1 --slug case-list [--desc "..."] [options]
+
+Login
+  --login org        (default) `sf org open --url-only` gives a single-use admin session. No password involved.
+                     To test as an Experience Cloud user, add "Log in to Experience as User" click steps after it.
+  --login password   a test user with a password that rotates:
+                       --login-url URL  --user-var NAME | --username U  --pass-var NAME_PASSWORD
+                       [--user-sel CSS --pass-sel CSS --submit-sel CSS]   (defaults fit the Salesforce login page)
+                     The password is read from ~/dev-env/.zshrc.local at run time. On the FIRST rejected login this stops,
+                     blanks that one variable (kiro-cred-reset), and exits 5. It never retries (lockout risk).
+  --login none       the steps navigate on their own (fixtures, public pages)
+
+Steps file: a JSON array. Each item is one of
+  {"goto": "/lightning/page/home"}  {"wait": "css"}  {"click": "css"}  {"type": {"selector": "css", "text": "..."}}  {"sleep": 500}
+  {"assert_text": "text that must be visible"}   {"shot": {"ac": 1, "slug": "case-list", "desc": "what this proves", "full": false}}
+Selectors pierce open shadow roots. Screenshots go to ~/story-runs/KEY/shots/KEY-AC<n>-<slug>.png and are listed in shots/manifest.json
+with the page host/path/title and the assert_text results, so a screenshot can be tied to the criterion it supports.
+
+DEV only: other environments are refused. Use test records (the project's test data factory first), never real people's data.
+Exit: 0 ok, 1 a step failed, 2 usage / refused, 5 login rejected (credential variable blanked, tell the user), 6 login uncertain (MFA or unknown page; stopped),
+      70 environment problem (Chrome or Node >= 22 missing, org not authenticated).
+Env: STORY_RUNS_DIR, SF_BIN, CHROME_BIN, KIRO_ZSHRC_LOCAL (tests), KIRO_PROJECTS.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kiro_cred as CR
+import kiro_git as K
+
+ROOT = os.environ.get("STORY_RUNS_DIR", os.path.expanduser("~/story-runs"))
+SF = os.environ.get("SF_BIN", "sf")
+ENGINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui-shot-engine.js")
+
+
+class Refused(Exception):
+    def __init__(self, msg, code=2):
+        super().__init__(msg)
+        self.code = code
+
+
+def parse(argv):
+    o = {"login": "org", "steps": None, "page": None, "ac": None, "slug": None, "desc": "", "login_url": None, "user_var": None,
+         "username": None, "pass_var": None, "user_sel": "#username", "pass_sel": "#password", "submit_sel": "#Login",
+         "project": None, "env": "dev", "full": False, "viewport": None}
+    pos, i = [], 0
+    flags = {"--project": "project", "--steps": "steps", "--page": "page", "--ac": "ac", "--slug": "slug", "--desc": "desc", "--login": "login",
+             "--login-url": "login_url", "--user-var": "user_var", "--username": "username", "--pass-var": "pass_var", "--user-sel": "user_sel",
+             "--pass-sel": "pass_sel", "--submit-sel": "submit_sel", "--env": "env"}
+    while i < len(argv):
+        a = argv[i]
+        if a in flags and i + 1 < len(argv):
+            o[flags[a]] = argv[i + 1]; i += 2
+        elif a == "--full":
+            o["full"] = True; i += 1
+        elif a.startswith("--"):
+            raise Refused(f"unknown argument {a}")
+        else:
+            pos.append(a); i += 1
+    return pos, o
+
+
+def org_url(alias):
+    try:
+        r = subprocess.run([SF, "org", "open", "--target-org", alias, "--url-only", "--json"], capture_output=True, text=True, timeout=120)
+    except FileNotFoundError:
+        raise Refused("sf is not installed or not on PATH", 70)
+    try:
+        url = json.loads(r.stdout)["result"]["url"]
+    except (ValueError, KeyError, TypeError):
+        raise Refused(f"`sf org open --url-only` for {alias} gave no login URL. Is the alias authenticated? Ask the user to run: sf org login web --alias {alias}", 70)
+    return url
+
+
+def node_ok():
+    try:
+        v = subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip().lstrip("v")
+        return int(v.split(".")[0]) >= 22
+    except Exception:
+        return False
+
+
+def build_steps(o):
+    if o["steps"]:
+        try:
+            steps = json.load(open(o["steps"], encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise Refused(f"cannot read steps file: {e}")
+        if not isinstance(steps, list) or not steps:
+            raise Refused("the steps file must be a non-empty JSON array")
+        return steps
+    if o["page"] and o["ac"] and o["slug"]:
+        return [{"goto": o["page"]}, {"sleep": 1500}, {"shot": {"ac": int(o["ac"]), "slug": o["slug"], "desc": o["desc"], "full": o["full"]}}]
+    raise Refused("give --steps FILE.json, or --page PATH --ac N --slug NAME")
+
+
+def validate_steps(steps):
+    for s in steps:
+        if "shot" in s:
+            sh = s["shot"]
+            if not isinstance(sh.get("ac"), int) or sh["ac"] < 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", str(sh.get("slug", ""))):
+                raise Refused("each shot needs an integer ac >= 1 and a slug of letters, digits, - or _ (max 40)")
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    try:
+        pos, o = parse(argv)
+        if len(pos) != 1:
+            raise Refused("give exactly one story KEY")
+        key = K.valid_key(pos[0])
+        if not o["project"]:
+            raise Refused("--project is required (kiro-project resolve; if it says ASK, ask the user)")
+        if o["env"] != "dev":
+            raise Refused("ui-shot drives the DEV org only. Evidence for a story is captured where the code was deployed; "
+                          "clicking through other environments could write data.")
+        reg = K.load_registry()
+        if o["project"] not in reg["projects"]:
+            raise Refused(f"unknown project '{o['project']}'")
+        alias = reg["projects"][o["project"]]["orgs"]["dev"]
+        if K.org_env(reg, alias) != "dev":
+            raise Refused(f"registry says '{alias}' is not a dev org. Refusing.")
+        steps = build_steps(o)
+        validate_steps(steps)
+        if not node_ok():
+            raise Refused("Node >= 22 is required (global WebSocket) and `node` was not found or is too old", 70)
+
+        login = {"mode": "none"}
+        if o["login"] == "org":
+            login = {"mode": "url", "url": org_url(alias)}
+        elif o["login"] == "password":
+            if not o["login_url"] or not o["pass_var"] or not (o["user_var"] or o["username"]):
+                raise Refused("--login password needs --login-url, --pass-var, and --user-var or --username")
+            if not re.match(r"https?://", o["login_url"]):
+                raise Refused("--login-url must be an http(s) URL")
+            try:
+                pw = CR.read_var(o["pass_var"])
+                user = o["username"] or CR.read_var(o["user_var"])
+            except CR.CredError as e:
+                raise Refused(str(e))
+            if not pw or not user:
+                missing = o["pass_var"] if not pw else o["user_var"]
+                print(f"CREDENTIAL MISSING: {missing} is empty or not set in ~/dev-env/.zshrc.local.\n"
+                      f"Tell the user to set {missing} there and say 'updated'. Do not retry until they do.", file=sys.stderr)
+                return 5
+            login = {"mode": "password", "url": o["login_url"], "username": user, "password": pw,
+                     "userSel": o["user_sel"], "passSel": o["pass_sel"], "submitSel": o["submit_sel"]}
+        elif o["login"] != "none":
+            raise Refused("--login must be org, password, or none")
+
+        out_dir = os.path.join(ROOT, key, "shots")
+        job = {"key": key, "outDir": out_dir, "steps": steps, "login": login, "viewport": o["viewport"],
+               "chrome": os.environ.get("CHROME_BIN")}
+        try:
+            p = subprocess.run(["node", ENGINE], input=json.dumps(job), capture_output=True, text=True, timeout=900)
+        except subprocess.TimeoutExpired:
+            raise Refused("the browser run timed out after 15 minutes", 1)
+        result = None
+        for ln in p.stdout.splitlines():
+            try:
+                d = json.loads(ln)
+            except ValueError:
+                continue
+            if d.get("type") == "result":
+                result = d
+        if not result:
+            raise Refused("the browser engine produced no result: " + (p.stderr or "").strip()[-300:], 70)
+        if result.get("code") == "NO_CHROME":
+            raise Refused(result["error"], 70)
+
+        if result["login"] == "failed":
+            changed = False
+            if o["login"] == "password":
+                try:
+                    changed = CR.blank_var(o["pass_var"])
+                except (CR.CredError, OSError):
+                    pass
+            print(f"LOGIN REJECTED for {alias}. Stopping at the first failure (no retries; repeated failures lock the account).", file=sys.stderr)
+            if o["login"] == "password":
+                print(f"{o['pass_var']} was {'blanked' if changed else 'left as is'} in ~/dev-env/.zshrc.local.\n"
+                      f"Tell the user: set a new value for {o['pass_var']} and say 'updated'. Do not retry the login until they do.", file=sys.stderr)
+            return 5
+        if result["login"] == "uncertain":
+            print("LOGIN UNCERTAIN: the page after submitting was neither the app nor an error (MFA prompt, SSO page, or a changed form). "
+                  "Stopped without retrying. Tell the user what to check; no credential was changed.", file=sys.stderr)
+            return 6
+
+        manifest_path = os.path.join(out_dir, "manifest.json")
+        try:
+            manifest = json.load(open(manifest_path))
+        except (OSError, ValueError):
+            manifest = {"key": key, "shots": []}
+        for s in result.get("shots", []):
+            with open(s["file"], "rb") as fh:
+                data = fh.read()
+            s["sha256"], s["bytes"], s["captured"] = hashlib.sha256(data).hexdigest(), len(data), time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            s["alias"], s["project"] = alias, o["project"]
+            manifest["shots"] = [m for m in manifest["shots"] if m["file"] != s["file"]] + [s]
+        if result.get("shots"):
+            os.makedirs(out_dir, exist_ok=True)
+            with open(manifest_path, "w") as fh:
+                json.dump(manifest, fh, indent=2)
+        for s in result.get("shots", []):
+            bad = [a["text"] for a in s.get("assertions", []) if not a["ok"]]
+            print(f"shot: {s['file']}  ({s['bytes']} bytes, AC{s['ac']}, {s['host']}{s['path']})" + (f"  FAILED ASSERT: {bad}" if bad else ""))
+        if not result["ok"]:
+            print(f"FAILED: {result.get('error')}", file=sys.stderr)
+            return 1
+        print(f"OK: {len(result['shots'])} screenshot(s) in {out_dir}; manifest updated")
+        return 0
+    except Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return e.code
+    except K.GitError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

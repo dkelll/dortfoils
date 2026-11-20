@@ -1,54 +1,298 @@
 {
   "name": "sf-agent",
-  "description": "Principal Salesforce developer for the Salesforce. Minimal code, performance-aware, deep codebase understanding. Supports skeptical audit mode on request.",
-  "prompt": "file://~/.kiro/agents/sf-agent.txt",
+  "description": "Salesforce story agent for BOD, SGV (comm and employee) and Moments/EIA. Reads the story through jira-agent, resolves the project and org, implements, tests in dev with sf-loop, captures AC-mapped screenshots, passes the evidence gate, commits and pushes through kiro-commit, and moves the story to Code Review. Safety rules are enforced by hooks, not by this prompt.",
+  "prompt": "file://./sf-agent.txt",
   "tools": [
-    "fs_read",
-    "fs_write",
-    "execute_bash",
-    "grep",
-    "glob",
     "code",
-    "todo_list",
-    "web_search",
-    "web_fetch",
+    "glob",
+    "grep",
+    "read",
+    "shell",
     "subagent",
-    "gitlab-mcp",
-    "confluence-agent",
-    "sf-headless360"
+    "todo_list",
+    "web",
+    "web_fetch",
+    "web_search",
+    "write"
   ],
   "allowedTools": [
     "fs_read",
     "grep",
     "glob",
     "code",
-    "subagent",
-    "gitlab-mcp",
-    "sf-headless360"
+    "todo_list",
+    "subagent"
   ],
   "toolsSettings": {
+    "execute_bash": {
+      "allowedCommands": [
+        "^kiro-project (resolve|show|list|org|classify|policy|regex)( [^;&|`$<>]*)?$",
+        "^kiro-story (start|active|dir|end)( [A-Za-z0-9._-]*)*$",
+        "^kiro-branch (start|sync|status)( [A-Za-z0-9._/~-]*)*$",
+        "^story-evidence (init|check|post|transition) [A-Za-z][A-Za-z0-9]+-[0-9]+( --repo [A-Za-z0-9._/~-]+)?$",
+        "^sf-loop (run|status) [A-Za-z][A-Za-z0-9]+-[0-9]+( --[a-z-]+( [A-Za-z0-9._,/~-]+)?)*$",
+        "^ui-shot [A-Za-z][A-Za-z0-9]+-[0-9]+( --[a-z-]+( [A-Za-z0-9._,/~:-]+)?)*$",
+        "^kiro-cred-reset [A-Z][A-Z0-9_]*_(PASSWORD|PASS|PWD)$",
+        "^sf (org list|alias list|data query|sobject describe|sobject list)( [^;&|`$<>]*)?$",
+        "^sf apex get( [^;&|`$<>]*)?$",
+        "^pmd check( [^;&|`$<>]*)?$",
+        "^git (status|diff|log|show|branch --list|rev-parse|fetch|ls-files|blame)( [^;&|`$<>]*)?$"
+      ],
+      "autoAllowReadonly": true
+    },
+    "fs_write": {
+      "allowedPaths": [
+        "~/story-runs/**",
+        "~/Projects/comm-org/unpackaged/**",
+        "~/Projects/comm-org/manifest/**",
+        "~/Projects/emp-org/unpackaged/**",
+        "~/Projects/emp-org/manifest/**",
+        "~/dev-env/.kiro/skills/**",
+        "~/dev-env/.kiro/steering/sf-base.md",
+        "~/dev-env/.kiro/agents/sf-agent.txt"
+      ]
+    },
     "subagent": {
-        "trustedAgents": ["gitlab-mcp", "idea-generator", "jira-agent", "confluence-agent"]
+      "trustedAgents": [
+        "jira-agent",
+        "confluence-agent",
+        "gitlab-mcp",
+        "figma-agent",
+        "idea-generator"
+      ]
     }
   },
-  "mcpServers": {
-      "GitLab": {
-          "type": "http",
-          "url": "https://southwest.gitlab-dedicated.com/api/v4/mcp",
-          "headers": {}
-      },
-      "sf-headless360": {
-          "type": "http",
-          "url": "https://api.salesforce.com/platform/mcp/v1/d/orgfarm-88977978f3/platform/headless-360",
-          "oauth": {
-              "clientId": "3MVG9XgkMlifdwVAGerkwWynhd16CAxgYKDD1P5HEYa66fwxQCOnMU0hPBb7nuO8o8JVoSB_3.kHGm4.6cldK",
-              "redirectUri": "http://localhost:7778/oauth/callback",
-              "oauthScopes": ["mcp_api", "refresh_token"]
-          }
-      }
-  },
   "resources": [
+    "file://~/.kiro/steering/sf-base.md",
+    "file://~/.kiro/steering/git-workflow.md",
+    "skill://~/.kiro/skills/*/SKILL.md"
   ],
-  "welcomeMessage": "Ready for work."
+  "hooks": [
+    {
+      "name": "preToolUse-0",
+      "trigger": "preToolUse",
+      "matcher": "*",
+      "action": {
+        "type": "command",
+        "command": "python3 ~/.kiro/hooks/guard-paths.py"
+      },
+      "timeout": 10
+    },
+    {
+      "name": "preToolUse-1",
+      "trigger": "preToolUse",
+      "matcher": "execute_bash",
+      "action": {
+        "type": "command",
+        "command": "python3 ~/.kiro/hooks/jira-gate.py"
+      },
+      "timeout": 10
+    },
+    {
+      "name": "preToolUse-2",
+      "trigger": "preToolUse",
+      "matcher": "execute_bash",
+      "action": {
+        "type": "command",
+        "command": "python3 ~/.kiro/hooks/git-gate.py"
+      },
+      "timeout": 10
+    },
+    {
+      "name": "preToolUse-3",
+      "trigger": "preToolUse",
+      "matcher": "execute_bash",
+      "action": {
+        "type": "command",
+        "command": "python3 ~/.kiro/hooks/org-write-gate.py"
+      },
+      "timeout": 10
+    },
+    {
+      "name": "stop-0",
+      "trigger": "stop",
+      "action": {
+        "type": "command",
+        "command": "python3 ~/.kiro/hooks/notify.py"
+      },
+      "timeout": 10
+    },
+    {
+      "name": "userPromptSubmit-0",
+      "trigger": "userPromptSubmit",
+      "action": {
+        "type": "command",
+        "command": "python3 ~/.local/scripts/kiro-project hook"
+      },
+      "timeout": 10
+    },
+    {
+      "name": "userPromptSubmit-1",
+      "trigger": "userPromptSubmit",
+      "action": {
+        "type": "command",
+        "command": "python3 ~/.kiro/hooks/notify.py"
+      },
+      "timeout": 10
+    }
+  ],
+  "welcomeMessage": "Hand me a story key. I will read it, resolve the project and org, ask what I need, then build and verify it in dev.",
+  "permissions": {
+    "rules": [
+      {
+        "capability": "shell",
+        "match": [
+          "kiro-project resolve *",
+          "kiro-project resolve",
+          "kiro-project show *",
+          "kiro-project show",
+          "kiro-project list *",
+          "kiro-project list",
+          "kiro-project org *",
+          "kiro-project org",
+          "kiro-project classify *",
+          "kiro-project classify",
+          "kiro-project policy *",
+          "kiro-project policy",
+          "kiro-project regex *",
+          "kiro-project regex",
+          "kiro-story start *",
+          "kiro-story start",
+          "kiro-story active *",
+          "kiro-story active",
+          "kiro-story dir *",
+          "kiro-story dir",
+          "kiro-story end *",
+          "kiro-story end",
+          "kiro-branch start *",
+          "kiro-branch start",
+          "kiro-branch sync *",
+          "kiro-branch sync",
+          "kiro-branch status *",
+          "kiro-branch status",
+          "story-evidence init *-*",
+          "story-evidence check *-*",
+          "story-evidence post *-*",
+          "story-evidence transition *-*",
+          "sf-loop run *-*",
+          "sf-loop status *-*",
+          "ui-shot *-*",
+          "kiro-cred-reset *_PASSWORD",
+          "kiro-cred-reset *_PASS",
+          "kiro-cred-reset *_PWD",
+          "sf org list *",
+          "sf org list",
+          "sf alias list *",
+          "sf alias list",
+          "sf data query *",
+          "sf data query",
+          "sf sobject describe *",
+          "sf sobject describe",
+          "sf sobject list *",
+          "sf sobject list",
+          "sf apex get *",
+          "sf apex get",
+          "pmd check *",
+          "pmd check",
+          "git status *",
+          "git status",
+          "git diff *",
+          "git diff",
+          "git log *",
+          "git log",
+          "git show *",
+          "git show",
+          "git branch --list *",
+          "git branch --list",
+          "git rev-parse *",
+          "git rev-parse",
+          "git fetch *",
+          "git fetch",
+          "git ls-files *",
+          "git ls-files",
+          "git blame *",
+          "git blame"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_write",
+        "match": [
+          "~/story-runs/**",
+          "~/Projects/comm-org/unpackaged/**",
+          "~/Projects/comm-org/manifest/**",
+          "~/Projects/emp-org/unpackaged/**",
+          "~/Projects/emp-org/manifest/**",
+          "~/dev-env/.kiro/skills/**",
+          "~/dev-env/.kiro/steering/sf-base.md",
+          "~/dev-env/.kiro/agents/sf-agent.txt"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "subagent",
+        "match": [
+          "confluence-agent",
+          "figma-agent",
+          "gitlab-mcp",
+          "idea-generator",
+          "jira-agent"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_read",
+        "effect": "allow"
+      },
+      {
+        "capability": "subagent",
+        "effect": "allow"
+      },
+      {
+        "capability": "skill",
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "effect": "deny",
+        "match": [
+          "git commit*",
+          "git push*",
+          "git stash*",
+          "git reset*",
+          "git rebase*",
+          "git merge*",
+          "git pull*",
+          "git clean*",
+          "git cherry-pick*",
+          "git config*",
+          "git tag -d*",
+          "git branch -D*",
+          "git branch -d*",
+          "kiro-unlock*",
+          "kiro-cli settings*",
+          "kiro-cli mcp*",
+          "kiro-cli login*",
+          "kiro-cli logout*",
+          "sf-loop reset*",
+          "sf org display*",
+          "sfdx *",
+          "glab mr *",
+          "gh pr *",
+          "curl *atlassian*",
+          "wget *atlassian*",
+          "printenv*",
+          "env"
+        ]
+      }
+    ],
+    "policies": [
+      "read-only-shell"
+    ]
+  },
+  "kiroUpgrade": {
+    "revision": 2,
+    "fingerprint": "sha256:df047d20ebec9347a0d1195d0488da6389a9a10c172874a4079d7739a93258c5",
+    "source": "sha256:f23f90c3e6faf67cc748158b4ee2739e2197b525ea92867f6fc70815e32acb25"
+  }
 }
-

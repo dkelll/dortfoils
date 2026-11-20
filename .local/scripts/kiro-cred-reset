@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""kiro-cred-reset: blank ONE password variable in ~/dev-env/.zshrc.local so the user can set the new value.
+
+  kiro-cred-reset VAR      VAR must look like SOMETHING_PASSWORD / _PASS / _PWD
+
+Used after a UI login is rejected (the password rotates). It changes nothing else in the file and never prints a value.
+After running it: tell the user the variable name, wait for them to say it is updated, then continue. Do not retry the login.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kiro_cred as C
+
+
+def main(argv):
+    if len(argv) != 1 or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 2
+    try:
+        changed = C.blank_var(argv[0])
+    except C.CredError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"REFUSED: cannot update the credentials file: {e}", file=sys.stderr)
+        return 70
+    print(f"{argv[0]} is now blank in ~/dev-env/.zshrc.local." if changed else f"{argv[0]} was already blank or not present.")
+    print(f"Tell the user to set a new value for {argv[0]} there, then say 'updated'. Do not retry the login until they do.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

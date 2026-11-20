@@ -1,18 +1,19 @@
 {
   "name": "idea-generator",
   "description": "Brainstorm and develop new application ideas through fun, interactive questioning until ready for specification creation.",
-  "prompt": "file://~/.kiro/agents/idea-generator.txt",
+  "prompt": "file://./idea-generator.txt",
   "tools": [
-    "fs_read",
-    "fs_write",
-    "execute_bash",
-    "grep",
-    "glob",
     "code",
-    "use_aws",
+    "glob",
+    "grep",
+    "read",
+    "shell",
     "todo_list",
+    "use_aws",
+    "web",
+    "web_fetch",
     "web_search",
-    "web_fetch"
+    "write"
   ],
   "allowedTools": [
     "fs_read",
@@ -21,6 +22,22 @@
     "code"
   ],
   "resources": [],
-  "welcomeMessage": "🚀 Hey there, creative genius! Ready to brainstorm something amazing?\n\nWhat's bugging you lately that you wish an app could magically fix? 🪄"
+  "welcomeMessage": "🚀 Hey there, creative genius! Ready to brainstorm something amazing?\n\nWhat's bugging you lately that you wish an app could magically fix? 🪄",
+  "permissions": {
+    "rules": [
+      {
+        "capability": "fs_read",
+        "effect": "allow"
+      },
+      {
+        "capability": "skill",
+        "effect": "allow"
+      }
+    ]
+  },
+  "kiroUpgrade": {
+    "revision": 2,
+    "fingerprint": "sha256:ecbd5707f8a9538ed6c1a3fe824b8f14c83ad4bced91ce74a38f0f0c93b93469",
+    "source": "sha256:147861b2facc146c944bb4ebb2191b693501f3067be905d9e0bee3a6a8c9ee97"
+  }
 }
-

@@ -69,7 +69,8 @@ copy_file() {
 log "dev env: "$DEV_ENV
 copy_dir .config $XDG_CONFIG_HOME
 copy_dir .local $HOME/.local
-copy_dir .kiro $HOME/.kiro
+# .kiro is deployed by kiro-sync: no rm -rf, spares Kiro's own files (settings/cli.json, ...), also copies top-level files (LOCKED.md, projects.json)
+execute "$DEV_ENV/.local/scripts/kiro-sync" --prune
 
 copy_file $DEV_ENV/.local/scripts/tmux-sessionizer $HOME/.local/scripts
 copy_file $DEV_ENV/.zshrc $HOME

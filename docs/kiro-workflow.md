@@ -13,7 +13,7 @@ Hand `sf-agent` a story key. It does the following; hooks enforce the rules, the
 | Read the story | `jira-agent` -> `jira preflight`, `jira view KEY --rich` | access failure = `JIRA_HARD_STOP`, no workaround. Struck-through text is shown as ~~rejected~~ |
 | Pick project and org | `kiro-project resolve` | unclear = ASK (needs a clear margin; it never guesses) |
 | Move status | `jira status` (Open > Ready For Dev > In Progress) | unavailable transition = `SOFT_BLOCK`: keep working, tell the user it needs the PO |
-| Branch | `kiro-branch start KEY` | dirty tree = refuse (never stash/reset); cut from latest `origin/master` |
+| Branch | `kiro-branch start KEY` | dirty tree = refuse and list it; `--stash` parks other work, `--carry` keeps the story's own; cut from latest `origin/master` |
 | Test in dev | `sf-loop run KEY ...` | dev org only, capped at 5, zero tests = not green; records a fingerprint of the files tested |
 | Screenshots | `ui-shot KEY ...` | dev only; first rejected login = stop, blank the password variable, no retry |
 | Verdicts | edit `~/story-runs/KEY/acs.json`, `story-evidence check KEY` | a "pass" must cite a test that is passing in the log, or a checksummed screenshot for that AC |
@@ -32,7 +32,7 @@ State per story lives in `~/story-runs/KEY/` (logs, screenshots, `acs.json`, `ga
 | `SOFT_BLOCK` | a status transition is unavailable | usually the parent feature; take it to the PO. Work continues |
 | `LOGIN REJECTED` / `CREDENTIAL MISSING` | test-user password wrong | set the named variable in `.zshrc.local`, say "updated" |
 | `CAP REACHED` | 5 sf-loop iterations used | decide how to proceed; `sf-loop reset KEY` is yours to run |
-| `GIT GATE` | raw commit/push/stash/reset/MR | the message names the tool to use instead |
+| `GIT GATE` | raw commit/push/merge/rebase, branch deletes, MR | the message names the tool to use instead |
 
 ## Common changes
 - **Add a project:** edit `.kiro/projects.json` (locked: `kiro-unlock` it), add `.kiro/skills/<name>/SKILL.md`, then `./dev-env`. Tests in `test_skills.sh` and `test_kiro_project.sh` check the registry and skills agree.

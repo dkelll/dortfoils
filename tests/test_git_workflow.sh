@@ -55,14 +55,30 @@ out=$(KB start CEO-11 --repo "$R" 2>&1); assert_rc 0 $? "start second story"
 assert_eq "$(git -C "$R" rev-parse origin/master)" "$(git -C "$R" rev-parse HEAD)" "new branch sits exactly on the freshly fetched origin/master"
 assert_contains "$(cat "$R/a.txt")" "master moved on" "and contains master's newest commit"
 
-echo "   dirty tree is never touched"
+echo "   dirty tree: refuse without a flag, --stash parks it, --carry brings it along"
 echo wip >> "$R/a.txt"
-out=$(KB start CEO-12 --repo "$R" 2>&1); assert_rc 1 $? "dirty tracked file blocks the switch"
+out=$(KB start CEO-12 --repo "$R" 2>&1); assert_rc 1 $? "dirty tracked file blocks the switch without a flag"
 assert_contains "$out" "uncommitted changes" "says why"
-assert_contains "$out" "will not stash" "and that it will not stash"
+assert_contains "$out" "--stash" "and offers --stash"
+assert_contains "$out" "--carry" "and offers --carry"
 assert_eq "feature/CEO-11" "$(git -C "$R" rev-parse --abbrev-ref HEAD)" "branch unchanged"
 assert_contains "$(cat "$R/a.txt")" "wip" "work-in-progress preserved"
-git -C "$R" checkout -q -- a.txt
+KB start CEO-12 --repo "$R" --stash --carry >/dev/null 2>&1; assert_rc 1 $? "--stash and --carry together refused"
+out=$(KB start CEO-12 --repo "$R" --stash 2>&1); assert_rc 0 $? "--stash switches"
+assert_eq "feature/CEO-12" "$(git -C "$R" rev-parse --abbrev-ref HEAD)" "now on the new story branch"
+assert_eq "" "$(git -C "$R" status --porcelain --untracked-files=no)" "new branch starts clean"
+assert_contains "$(git -C "$R" stash list)" "kiro: feature/CEO-11 before CEO-12" "stash is labelled with the old branch and the story"
+assert_contains "$out" "git switch feature/CEO-11 && git stash pop" "prints how to restore"
+git -C "$R" switch -q feature/CEO-11; git -C "$R" stash pop -q
+assert_contains "$(cat "$R/a.txt")" "wip" "the stashed work comes back with stash pop"
+out=$(KB start CEO-14 --repo "$R" --carry 2>&1); assert_rc 0 $? "--carry switches"
+assert_eq "feature/CEO-14" "$(git -C "$R" rev-parse --abbrev-ref HEAD)" "on the carried-to branch"
+assert_contains "$(cat "$R/a.txt")" "wip" "the change came along"
+assert_contains "$out" "carried: 1" "says it carried it"
+out=$(KB start CEO-14 --repo "$R" 2>&1); assert_rc 0 $? "already on feature/KEY with its own changes: no flag needed"
+assert_contains "$out" "already on it" "says so"
+assert_contains "$(cat "$R/a.txt")" "wip" "and leaves the changes in place"
+git -C "$R" checkout -q -- a.txt; git -C "$R" switch -q feature/CEO-11
 echo scratch > "$R/untracked.tmp"
 KB start CEO-12 --repo "$R" >"$T/o" 2>&1; assert_rc 0 $? "untracked files do not block"
 assert_contains "$(cat "$T/o")" "untracked file(s) are present (not touched)" "mentions them"
@@ -75,7 +91,9 @@ assert_contains "$out" "left 'feature/CEO-11', which has 1 commit(s) not on any 
 assert_eq "local only" "$(git -C "$R" log -1 --format=%s feature/CEO-11)" "the unpushed commit still sits on its branch"
 
 echo "   resume"
-out=$(KB start CEO-13 --repo "$R" 2>&1); assert_contains "$out" "resumed existing local branch" "re-running resumes"
+out=$(KB start CEO-13 --repo "$R" 2>&1); assert_contains "$out" "on feature/CEO-13 (already on it)" "re-running on the story branch is a no-op"
+git -C "$R" switch -q feature/CEO-10
+out=$(KB start CEO-13 --repo "$R" 2>&1); assert_contains "$out" "resumed existing local branch" "starting an existing local story branch resumes it"
 git -C "$R" push -q origin feature/CEO-13 2>/dev/null
 git -C "$R" switch -q feature/CEO-10; git -C "$R" branch -q -D feature/CEO-13
 out=$(KB start CEO-13 --repo "$R" 2>&1); assert_contains "$out" "resumed existing branch from origin" "resumes from origin when only remote has it"
@@ -265,14 +283,16 @@ PY
 RC=${PIPESTATUS[1]}; ERR=$(cat "$T/err"); }
 for ok in "git status" "git diff HEAD" "git log --oneline -5" "git fetch origin" "git add -A" "git add src/a.cls" "git restore --staged f" \
           "git switch feature/CEO-1" "git checkout feature/CEO-1" "git branch --list" "git branch -a" "git show HEAD" "git rev-parse HEAD" \
-          "git diff --stat | head" "kiro-commit --type fix --key CEO-1 --msg x" "kiro-branch start CEO-1" "ls -la"; do
+          "git diff --stat | head" "kiro-commit --type fix --key CEO-1 --msg x" "kiro-branch start CEO-1" "ls -la" \
+          "git stash" "git stash push -m x" "git stash pop" "git stash list" "git stash drop" "git stash clear" \
+          "git reset" "git reset --soft HEAD~1" "git reset --hard" "git reset --hard HEAD~1" "git reset --keep HEAD" \
+          "git clean -fd" "git clean -f" "git restore ." "git checkout -- ." "git checkout -f master" "git switch -f master" \
+          "git switch --discard-changes master" "git worktree add ../wt feature/CEO-1" "git worktree remove x" "git worktree prune"; do
   gate "$ok"; assert_rc 0 $RC "allowed in project repo: $ok"
 done
 for bad in "git commit -m x" "git commit --amend" "git push" "git push origin feature/CEO-1" "git push --force" "git push -f" "git push origin +feature/CEO-1" \
-           "git stash" "git stash pop" "git reset --hard HEAD~1" "git reset --hard" "git clean -fd" "git clean -f" "git rebase origin/master" \
-           "git merge origin/master" "git pull" "git cherry-pick abc" "git branch -D feature/CEO-1" "git checkout -f master" "git checkout -- ." \
-           "git restore ." "git switch -f master" "git tag -d v1" "git update-ref -d refs/heads/x" "git worktree remove x" \
-           "glab mr create" "glab mr merge 12" "gh pr create" "git commit-tree HEAD^{tree} -m x"; do
+           "git rebase origin/master" "git merge origin/master" "git pull" "git cherry-pick abc" "git branch -D feature/CEO-1" "git checkout -B master" \
+           "git tag -d v1" "git update-ref -d refs/heads/x" "glab mr create" "glab mr merge 12" "gh pr create" "git commit-tree HEAD^{tree} -m x"; do
   gate "$bad"; assert_rc 2 $RC "blocked in project repo: $bad"
 done
 gate "git commit -m x"; assert_contains "$ERR" "kiro-commit" "commit block points to kiro-commit"

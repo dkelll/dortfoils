@@ -158,11 +158,14 @@ the questions to answer first, and stories that share a dev org and so must run 
 
 ### `kiro-branch`
 ```
-kiro-branch start KEY [--repo DIR]   fetch, then create feature/KEY from the latest origin/master (or resume it)
+kiro-branch start KEY [--repo DIR] [--stash | --carry]
+                                     fetch, then create feature/KEY from the latest origin/master (or resume it)
 kiro-branch sync [--repo DIR]        merge latest origin/master into the feature branch (aborts cleanly on conflict)
 kiro-branch status [--repo DIR]      branch and how it relates to origin/master
 ```
-Refuses on an unregistered repo or uncommitted tracked changes. Never stashes, resets, rebases or forces. Exit `0` ok, `1` refused, `2` usage.
+With uncommitted tracked changes, `start` refuses and lists them unless you are already on `feature/KEY`.
+`--stash` parks them as `kiro: <branch> before KEY <time>` and prints the restore command. `--carry` brings them onto the story branch.
+Untracked files are never touched. `sync` needs a clean tree. Never rebases or forces. Exit `0` ok, `1` refused, `2` usage.
 
 ### `sf-loop`
 One dev-only iteration: deploy, run named Apex tests with coverage, run PMD. Never commits.
@@ -239,7 +242,7 @@ All hooks fail closed: an error blocks the call, because Kiro treats a hook exit
 |---|---|---|
 | `guard-paths.py` | preToolUse, every tool | Writes to anything in `LOCKED.md` without a grant. Any read or write of secret files. `kiro-unlock`. Shell redirects, `sed -i` and `tee` against locked paths. Kiro's `createHook` tool |
 | `jira-gate.py` | preToolUse, shell | Jira writes to any story other than the active one. Transitions other than the three allowed. `ac-set --apply` without approval |
-| `git-gate.py` | preToolUse, shell | In `comm-org` and `emp-org` only: `git commit`, `push`, `stash`, `rebase`, `cherry-pick`, `revert`, `merge`, hard `reset`, `clean -f`, branch deletes, forced checkout, `git config` writes and aliases, and merge-request creation through `glab` or `gh`. Read-only git, `add`, and branch switching are allowed. `~/dev-env` is exempt |
+| `git-gate.py` | preToolUse, shell | In `comm-org` and `emp-org` only: `git commit`, `push`, `rebase`, `cherry-pick`, `revert`, `merge`, `pull`, branch and tag deletes, `checkout -B`, `git config` writes and aliases, and merge-request creation through `glab` or `gh`. Allowed: read-only git, `add`, `stash`, `reset` (any mode), `restore`, `clean`, `checkout`/`switch` (including `-f`) and `worktree`. `~/dev-env` is exempt |
 | `org-write-gate.py` | preToolUse, shell | Prod writes. Deploys outside dev. QA/UAT writes without `kiro-unlock --org`. Unregistered org aliases |
 | `notify.py` | `stop`, `userPromptSubmit` | Nothing. Posts a system notification when a turn runs over 60 seconds, or ends asking for input or on a hard stop |
 

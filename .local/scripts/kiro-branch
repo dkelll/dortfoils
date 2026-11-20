@@ -1,37 +1,48 @@
 #!/usr/bin/env python3
 """kiro-branch: start and keep a story branch the safe way.
 
-  kiro-branch start KEY [--repo DIR]   fetch, then create feature/KEY from the latest origin/master (or resume it)
+  kiro-branch start KEY [--repo DIR] [--stash | --carry]
+                                       fetch, then create feature/KEY from the latest origin/master (or resume it)
   kiro-branch sync [--repo DIR]        merge the latest origin/master into the current feature branch (aborts cleanly on conflict)
   kiro-branch status [--repo DIR]      branch, and how it relates to origin/master
 
-Refuses to run unless the repo is registered in projects.json and has no uncommitted changes to tracked files.
-Never stashes, resets, discards, rebases, or forces anything. Untracked files are left alone.
+Uncommitted changes to tracked files when starting a story:
+  (no flag)  refuse and list them, unless you are already on feature/KEY (then they are the story's own work and stay put)
+  --stash    park them with `git stash push -m "kiro: <branch> before KEY <time>"`, then switch. Prints how to restore them
+  --carry    bring them onto feature/KEY (use when they belong to this story). Git refuses if the switch would overwrite them
+Untracked files are left alone either way. Refuses to run unless the repo is registered in projects.json.
+Never rebases or forces anything. `sync` still needs a clean tree (stash first if needed).
 Exit: 0 ok, 1 refused or failed (message says why), 2 usage.
 """
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kiro_git as K
 
 
 def parse(argv):
-    repo, rest, i = os.getcwd(), [], 0
+    repo, rest, flags, i = os.getcwd(), [], set(), 0
     while i < len(argv):
         if argv[i] == "--repo" and i + 1 < len(argv):
             repo = argv[i + 1]; i += 2
+        elif argv[i] in ("--stash", "--carry"):
+            flags.add(argv[i]); i += 1
         else:
             rest.append(argv[i]); i += 1
-    return repo, rest
+    return repo, rest, flags
+
+
+def dirty_listing(top, dirty):
+    shown = "\n  ".join(dirty[:10]) + (f"\n  ... and {len(dirty) - 10} more" if len(dirty) > 10 else "")
+    return f"{top} has uncommitted changes to tracked files on branch '{K.current_branch(top)}':\n  {shown}\n"
 
 
 def require_clean(top):
     dirty = K.tracked_changes(top)
     if dirty:
-        shown = "\n  ".join(dirty[:10]) + (f"\n  ... and {len(dirty) - 10} more" if len(dirty) > 10 else "")
-        raise K.GitError(f"{top} has uncommitted changes to tracked files on branch '{K.current_branch(top)}':\n  {shown}\n"
-                         "Not switching branches. I will not stash, reset, or discard anything. Tell the user and wait.")
+        raise K.GitError(dirty_listing(top, dirty) + "Not syncing with uncommitted changes. Stash or commit them first.")
 
 
 def unpushed(top):
@@ -39,20 +50,33 @@ def unpushed(top):
     return int(r.stdout.strip() or 0) if r.returncode == 0 else 0
 
 
-def cmd_start(key, repo):
+def cmd_start(key, repo, flags):
     key = K.valid_key(key)
+    if len(flags) > 1:
+        raise K.GitError("use --stash or --carry, not both.")
     top, reg = K.need_registered_repo(repo)
-    require_clean(top)
+    branch = K.story_branch(reg, key)
+    before = K.current_branch(top)
+    dirty = K.tracked_changes(top)
+    if dirty and before != branch and not flags:
+        raise K.GitError(dirty_listing(top, dirty) +
+                         f"Not switching branches. Re-run with --stash to park them (restore later with `git stash pop`), "
+                         f"or --carry if they belong to {key}.")
     K.fetch(top)
     base = f"origin/{reg['default_branch']}"
     if K.git(top, "rev-parse", "--verify", "--quiet", base).returncode != 0:
         raise K.GitError(f"{base} does not exist in {top}")
-    branch = K.story_branch(reg, key)
-    before = K.current_branch(top)
     left = unpushed(top) if before and before != branch else 0
+    stashed = None
+    if dirty and before != branch and "--stash" in flags:
+        label = f"kiro: {before or 'detached HEAD'} before {key} {time.strftime('%Y-%m-%d %H:%M')}"
+        K.git(top, "stash", "push", "-m", label, check=True)
+        stashed = label
     local = K.git(top, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
     remote = K.git(top, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{branch}").returncode == 0
-    if local:
+    if before == branch:
+        how = "already on it"
+    elif local:
         K.git(top, "switch", branch, check=True)
         how = "resumed existing local branch"
     elif remote:
@@ -64,6 +88,13 @@ def cmd_start(key, repo):
     print(f"OK: on {branch} ({how})")
     print(f"repo: {top}")
     print(f"base: {base} @ {K.git(top, 'rev-parse', '--short', base, check=True).stdout.strip()}")
+    if stashed:
+        print(f"stashed: {len(dirty)} tracked change(s) from '{before}' as stash@{{0}} (\"{stashed}\").\n"
+              f"  restore: git switch {before} && git stash pop")
+    elif dirty and before != branch:
+        print(f"carried: {len(dirty)} uncommitted tracked change(s) from '{before}' onto {branch}")
+    elif dirty:
+        print(f"note: {len(dirty)} uncommitted tracked change(s) on {branch} were left as they are")
     if left:
         print(f"note: left '{before}', which has {left} commit(s) not on any remote. They stay on that branch.")
     u = K.untracked(top)
@@ -111,13 +142,13 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0
-    cmd, (repo, rest) = argv[0], parse(argv[1:])
+    cmd, (repo, rest, flags) = argv[0], parse(argv[1:])
     try:
         if cmd == "start" and len(rest) == 1:
-            cmd_start(rest[0], repo)
-        elif cmd == "sync" and not rest:
+            cmd_start(rest[0], repo, flags)
+        elif cmd == "sync" and not rest and not flags:
             cmd_sync(repo)
-        elif cmd == "status" and not rest:
+        elif cmd == "status" and not rest and not flags:
             cmd_status(repo)
         else:
             print(__doc__)

@@ -74,7 +74,7 @@ Business/customer actions are comm org; employee actions are emp org. Both repos
 - Dependent tool calls must not go in one parallel batch (an image read ran before the file existed).
 - Filtering output with `grep -v '^\['` hid a line that started with `[`.
 - macOS: openrsync (basic flags only), BSD `sed -i ''`, no `cat -A`, `$?` is reset by command substitution inside `echo`. Inside a Kiro session `KIRO_SESSION_ID` is set; unset it in tests that depend on session ids.
-- Never touch the user's real `comm-org` working tree: it is on `feature/CEO-2325` with uncommitted tracked changes. `kiro-branch` refuses to switch in that state, by design.
+- Never touch the user's real `comm-org` working tree: it is on `feature/CEO-2325` with uncommitted tracked changes. `kiro-branch` refuses to switch in that state unless given `--stash` or `--carry` (stash and reset were opened up for agents on the user's request).
 - The first safety drill used the wrong agent (cwd) and overwrote the real `safety.md` and read `.zshrc.local`; it was restored, the transcript deleted, tokens rotated. Always run drills against decoy files via `KIRO_LOCKED_MANIFEST`, a shim `sf`, a mock Jira (`tests/mock_jira.py`) and a throwaway repo.
 
 ## 8. Environment

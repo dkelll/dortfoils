@@ -15,9 +15,12 @@ Env: SF_BIN, PMD_BIN (tests), STORY_RUNS_DIR, KIRO_PROJECTS, SF_LOOP_CAP.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kiro_git as K
@@ -176,6 +179,30 @@ def changed_apex(repo, reg):
     return [os.path.join(top, n) for n in sorted(names) if n.endswith((".cls", ".trigger")) and os.path.isfile(os.path.join(top, n))]
 
 
+def pmd_baseline(files, reg, o):
+    """Findings already on origin/<default branch> in these files, keyed (file, rule, description). Files new on the branch have none."""
+    top, base = K.toplevel(o["repo"]), f"origin/{reg['default_branch']}"
+    tmp, paths = tempfile.mkdtemp(prefix="pmdbase-"), []
+    try:
+        for i, f in enumerate(files):
+            src = K.git(top, "show", f"{base}:{os.path.relpath(f, top)}")
+            if src.returncode == 0:
+                os.makedirs(os.path.join(tmp, str(i)))
+                p = os.path.join(tmp, str(i), os.path.basename(f))
+                with open(p, "w") as fh:
+                    fh.write(src.stdout)
+                paths.append(p)
+        if not paths:
+            return Counter()
+        r = run([PMD, "check", "-d", ",".join(paths), "-R", o["ruleset"], "-f", "json", "--no-cache"], 900)
+        if r.returncode not in (0, 4):
+            raise Refused(f"PMD baseline run on {base} failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}", 1)
+        return Counter((os.path.basename(f.get("filename", "")), v.get("rule"), v.get("description"))
+                       for f in js(r.stdout).get("files", []) for v in f.get("violations", []))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def step_pmd(o, reg, d):
     files = [os.path.abspath(f) for f in o["pmd_files"]] or (changed_apex(o["repo"], reg) if o["changed"] else [])
     if not files:
@@ -188,8 +215,16 @@ def step_pmd(o, reg, d):
     if r.returncode not in (0, 4):
         return {"ok": False, "message": f"PMD failed to run (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}"}
     viol = [(f.get("filename", ""), v) for f in data.get("files", []) for v in f.get("violations", [])]
-    return {"ok": not viol, "files": len(files), "violations": len(viol),
-            "findings": [f"{os.path.basename(fn)}:{v.get('beginline')} {v.get('rule')} - {v.get('description')}" for fn, v in viol][:25]}
+    old = pmd_baseline(files, reg, o) if (o["changed"] and not o["pmd_files"]) else Counter()
+    new = []
+    for fn, v in viol:
+        k = (os.path.basename(fn), v.get("rule"), v.get("description"))
+        if old[k] > 0:
+            old[k] -= 1
+        else:
+            new.append((fn, v))
+    return {"ok": not new, "files": len(files), "violations": len(new), "baseline_ignored": len(viol) - len(new),
+            "findings": [f"{os.path.basename(fn)}:{v.get('beginline')} {v.get('rule')} - {v.get('description')}" for fn, v in new][:25]}
 
 
 def cmd_run(key, o):
@@ -252,6 +287,8 @@ def print_summary(key, o):
         print(f"  pmd:    {'ok' if p['ok'] else 'FINDINGS'}  {p.get('violations', 0)} violation(s) in {p.get('files', 0)} file(s)")
         for f in p.get("findings", []):
             print(f"    - {f}")
+        if p.get("baseline_ignored"):
+            print(f"    ({p['baseline_ignored']} finding(s) already on master ignored)")
         if p.get("message"):
             print(f"    {p['message']}")
     print(f"  logs:   {os.path.join(ROOT, key, 'loop-%d' % o['iteration'])}")

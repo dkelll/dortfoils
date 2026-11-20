@@ -52,9 +52,11 @@ yes=["kiro-project resolve --cwd . --text 'Tax ID modal'","kiro-story start CEO-
  "sf-loop run CEO-2345 --project moments --tests FooTest,BarTest --source-dir force-app/x --pmd-ruleset ~/Projects/comm-org/pmd_gearset_standard_ruleset.xml --pmd-changed --repo ~/Projects/emp-org",
  "sf-loop status CEO-2345","ui-shot CEO-2345 --project sgv-emp --steps ~/story-runs/CEO-2345/steps.json --login password --login-url https://x.my.site.com/s/login --user-var SGV_EMP_TEST_USER --pass-var SGV_EMP_TEST_PASSWORD",
  "kiro-cred-reset SGV_EMP_TEST_PASSWORD","sf org list","sf alias list","sf data query -q 'SELECT Id FROM Account LIMIT 1' -o dev-moments","sf apex get test --test-run-id 707","pmd check -d x.cls -R rules.xml -f text",
- "git status","git diff HEAD","git log --oneline -5","git fetch origin"]
+ "git status","git diff HEAD","git log --oneline -5","git fetch origin",
+ "git stash","git stash push -m 'kiro: x'","git stash pop","git reset","git reset --hard","git reset --soft HEAD~1","git restore .","git clean -fd",
+ "git checkout -- .","git checkout feature/CEO-1","git switch feature/CEO-1","kiro-branch start CEO-2345 --repo ~/Projects/emp-org --stash"]
 deny_or_ask=["sf org display -o dev-moments","sf data create record -s Account -v Name=x -o dev-moments","sf apex run -f x.apex -o dev-moments","sf project deploy start -d x -o dev-moments","sf apex run test -n T -o dev-moments",
- "sf-loop reset CEO-1","kiro-unlock x","kiro-commit --type fix --key CEO-1 --msg x","git commit -m x","git push","git push --force","git reset --hard","git stash","git config alias.ci commit",
+ "sf-loop reset CEO-1","kiro-unlock x","kiro-commit --type fix --key CEO-1 --msg x","git commit -m x","git push","git push --force","git rebase origin/master","git merge origin/master","git config alias.ci commit",
  "kiro-cred-reset JIRA_API_TOKEN","curl https://x.atlassian.net","jira comment CEO-1 hi","jira status CEO-1 Done","rm -rf ~/Projects","cat ~/dev-env/.zshrc.local","kiro-cli settings chat.x true","glab mr create","printenv","sfdx force:source:deploy"]
 bad=[(c,verdict(c)) for c in yes if verdict(c)!="allow"]+[(c,"allow") for c in deny_or_ask if verdict(c)=="allow"]
 never=["git commit -m x","git push --force","kiro-unlock x","sf-loop reset CEO-1","sf org display -o x","kiro-cli settings chat.x true","glab mr create","printenv"]

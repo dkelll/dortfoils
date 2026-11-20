@@ -8,10 +8,10 @@ dotfiles repo, is exempt. The repo is taken from the event cwd, `cd DIR`, and `g
 
 Also blocked in a gated repo: `git config` writes, inline `-c alias.x=...`, shell aliases (!cmd), and aliases are resolved (so `git ci` = commit is judged as commit);
 GIT_DIR / GIT_WORK_TREE env prefixes count as the repo.
-Blocked in a gated repo: git commit / commit-tree / push / stash / rebase / cherry-pick / revert / am / merge (use kiro-branch sync),
-reset --hard|--merge|--keep, clean -f, update-ref, filter-branch, branch -D|-d, checkout -f, `checkout -- PATH` and `restore` (discard work),
-and merge-request creation or merging through glab / gh.
-Allowed: everything read-only (status, diff, log, show, fetch, branch --list, switch/checkout of a branch, add, restore --staged, ...).
+Blocked in a gated repo: git commit / commit-tree / push / rebase / cherry-pick / revert / am / merge / pull (use kiro-branch sync),
+update-ref, filter-branch, branch -D|-d|-m|-M, tag -d|-f, checkout -B, and merge-request creation or merging through glab / gh.
+Allowed: everything read-only, plus working-tree and index operations the user approved for agents: stash (any subcommand),
+reset (any mode), clean, restore, checkout/switch (including -f and `checkout -- PATH`), worktree add/remove/prune, add.
 """
 import json
 import os
@@ -30,9 +30,9 @@ except Exception as e:        # a missing helper must not turn into 'allow'
     sys.exit(2)
 
 BUILTIN = {"reset", "clean", "branch", "checkout", "switch", "restore", "tag", "worktree", "config", "status", "diff", "log", "show", "fetch",
-           "add", "rev-parse", "ls-files", "blame", "remote", "init", "clone", "grep", "describe", "reflog", "submodule", "apply"}
+           "add", "rev-parse", "ls-files", "blame", "remote", "init", "clone", "grep", "describe", "reflog", "submodule", "apply", "stash"}
 CONFIG_READ = {"--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--show-scope", "--name-only", "--get-urlmatch", "-h", "--help"}
-ALWAYS = {"commit", "commit-tree", "push", "stash", "rebase", "cherry-pick", "revert", "am", "update-ref", "filter-branch", "merge", "pull"}
+ALWAYS = {"commit", "commit-tree", "push", "rebase", "cherry-pick", "revert", "am", "update-ref", "filter-branch", "merge", "pull"}
 WRAPPERS = {"bash", "sh", "zsh"}
 
 
@@ -46,28 +46,19 @@ def advice(sub):
         return "Commit and push only through `kiro-commit --type T --key KEY --msg \"...\"` after the story gate passes. Never force-push."
     if sub in ("merge", "pull"):
         return "Use `kiro-branch sync` to bring the latest origin/master into the story branch. Never pull or merge by hand."
-    return "That command can lose work or rewrite history. Tell the user what you need instead of doing it."
+    return "That command deletes or rewrites branches, tags or history. Tell the user what you need instead of doing it."
 
 
 def destructive(sub, args):
+    """Ref and history changes only. Working-tree and index operations (stash, reset, clean, restore, checkout, switch,
+    worktree) are allowed: the user approved them for agents."""
     flags = [a for a in args if a.startswith("-")]
-    has = lambda *names: any(f in names or any(f.startswith(n) for n in names if n.startswith("--")) for f in flags)
-    if sub == "reset":
-        return has("--hard", "--merge", "--keep")
-    if sub == "clean":
-        return any(re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", f) for f in flags) or has("--force")
     if sub == "branch":
         return any(f in ("-D", "-d", "--delete", "-M", "-m", "--move") for f in flags)
     if sub == "checkout":
-        return has("-f", "--force", "-B") or "--" in args
-    if sub == "switch":
-        return has("-f", "--force", "--discard-changes")
-    if sub == "restore":
-        return "--staged" not in flags and "-S" not in flags
+        return "-B" in flags
     if sub == "tag":
         return any(f in ("-d", "--delete", "-f", "--force") for f in flags)
-    if sub == "worktree":
-        return bool(args) and args[0] in ("remove", "prune")
     return False
 
 

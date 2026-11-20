@@ -36,7 +36,7 @@
         "^sf (org list|alias list|data query|sobject describe|sobject list)( [^;&|`$<>]*)?$",
         "^sf apex get( [^;&|`$<>]*)?$",
         "^pmd check( [^;&|`$<>]*)?$",
-        "^git (status|diff|log|show|branch --list|rev-parse|fetch|ls-files|blame)( [^;&|`$<>]*)?$"
+        "^git (status|diff|log|show|branch --list|rev-parse|fetch|ls-files|blame|stash|reset|restore|clean|checkout|switch)( [^;&|`$<>]*)?$"
       ],
       "autoAllowReadonly": true
     },
@@ -211,7 +211,15 @@
           "git ls-files *",
           "git ls-files",
           "git blame *",
-          "git blame"
+          "git blame",
+          "git stash *",
+          "git stash",
+          "git reset *",
+          "git reset",
+          "git restore *",
+          "git clean *",
+          "git checkout *",
+          "git switch *"
         ],
         "effect": "allow"
       },
@@ -258,12 +266,9 @@
         "match": [
           "git commit*",
           "git push*",
-          "git stash*",
-          "git reset*",
           "git rebase*",
           "git merge*",
           "git pull*",
-          "git clean*",
           "git cherry-pick*",
           "git config*",
           "git tag -d*",

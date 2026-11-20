@@ -57,6 +57,9 @@ The target is mobile and tablet browsers only. The Salesforce mobile app is not 
   `pmd check -d <classes dir> -R pmd_gearset_standard_ruleset.xml -f text`.
 - Local PMD must be at or above Gearset's version (7.27.0 at last check). An older PMD fails to load the ruleset.
 - Gearset thresholds differ from PMD defaults (for example `NcssMethodCount` is 60). Default categories give phantom findings.
+- `sf-loop --pmd-changed` fails only on findings that are not already on `origin/<default branch>` in the changed files
+  (matched on file, rule and description, not line number) and prints how many old findings it ignored. A changed
+  complexity number counts as a new finding. `--pmd-files` is strict: it fails on every finding.
 - Cleanup order: (1) fix every finding the change introduced, (2) fix trivially safe old findings, (3) report the rest
   for triage. Verify line numbers against the code, since inserted lines shift reports.
 

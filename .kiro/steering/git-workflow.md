@@ -11,9 +11,12 @@ It does NOT apply to `~/dev-env` (a personal dotfiles repo with no commit-messag
 ## Branches
 - One short-lived branch per story: `feature/<KEY>` (for example `feature/CEO-2325`), always cut from the latest
   `origin/master`. Sync often: `git fetch` before starting and before committing.
-- Use `kiro-branch start <KEY>`. It fetches, requires a clean working tree, and creates the branch from `origin/master`.
-- Never stash, reset, checkout over, or discard changes you did not make. If the tree is dirty or the repo is on a
-  branch with unpushed work, stop and tell the user what is there.
+- Use `kiro-branch start <KEY>`. It fetches and creates the branch from `origin/master`. If tracked files have
+  uncommitted changes it refuses and lists them. Re-run with `--stash` to park changes that are not this story's
+  (it labels the stash and prints how to restore it), or `--carry` to bring the story's own changes onto its branch.
+- You may stash, reset, restore, clean and check out in the working tree when the story needs it. Before throwing
+  away changes you did not make, prefer `--stash` (it is recoverable), and say in your summary what you stashed or
+  discarded and on which branch.
 - `gs-pipeline/*` branches are made by Gearset. Do not touch them.
 
 ## During development

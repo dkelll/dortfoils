@@ -51,6 +51,8 @@ The target is mobile and tablet browsers only. The Salesforce mobile app is not 
 - **Verify** at roughly 360x640 and 390x844 (phone), 768x1024 and 1024x768 (tablet), and desktop.
   `ui-shot` currently has no viewport option (fixed 1440x900, `mobile: false`), so mobile layout cannot be captured as evidence yet.
   Until it can, report "mobile layout: not visually verified" in the summary and describe what you checked in the code.
+- **Keep user names out of record-page screenshots.** The System Information section (Created By, Last Modified By) shows real names. Collapse it in the `ui-shot` steps with `{"click": "button:has(span[title=\"System Information\"])"}` after the page loads, and do the same before opening an Edit modal. Don't edit a screenshot after capture: `ui-shot` records each file's sha256 in `shots/manifest.json`, and `story-evidence check` rejects any file that has changed. Recapture instead.
+- **`acs.json` `shots` entries are bare file names** (`<KEY>-AC<n>-<slug>.png`, no path), and each file must have been captured for that same criterion's `ac` number.
 
 ## Static analysis (PMD / Gearset)
 - Where the repo has `pmd_gearset_standard_ruleset.xml`, run PMD with it, not with default categories:

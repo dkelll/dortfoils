@@ -1,30 +1,37 @@
 #!/usr/bin/env python3
-"""story-evidence: the gate between "I think it passes" and "Code Review".
+"""story-evidence: the gate between "I think it passes" and "In Code Review".
 
-  story-evidence init KEY            read the story's Acceptance Criteria from Jira and write ~/story-runs/KEY/acs.json (skeleton)
-  story-evidence check KEY           verify the evidence; writes gate.json {passed, reasons}. Exit 0 passed, 1 not passed.
-  story-evidence post KEY            (only if the gate passed) attach the screenshots and post the AC evidence table to the story
+  story-evidence init KEY            read the story's Acceptance Criteria from Jira and write ~/story-runs/KEY/acs.json (skeleton).
+                                     If the AC field is empty (Defect), uses the description's "Acceptance Criteria" section
+  story-evidence check KEY [--repo DIR]
+                                     verify the evidence; writes gate.json {passed, reasons}. Exit 0 passed, 1 not passed.
+                                     DIR (default: the current directory) is the project repo the latest sf-loop tested
+  story-evidence post KEY [--repo DIR] [--force]
+                                     (only if the gate passed) attach the screenshots and post the AC evidence table to the story
   story-evidence transition KEY [--repo DIR]
-                                     (only if the gate passed, the evidence was posted, and the branch is pushed) move the story to Code Review
+                                     (only if the gate passed, the evidence was posted, and the branch is pushed) move the story to In Code Review
 
 acs.json (the agent fills in verdicts):
   {"key": "CEO-1", "acs": [{"n": 1, "text": "...", "verdict": "pass|fail|unverified", "ui": true,
                             "tests": ["FooTest.bar"], "shots": ["CEO-1-AC1-case-list.png"], "note": "..."}]}
 
 The gate passes only when ALL of these hold:
-  - the latest sf-loop iteration is green (deploy ok, tests ok with at least one test run, PMD ok)
+  - the latest sf-loop iteration is green (deploy ok, tests ok with at least one test run, PMD ok).
+    Exception: a `sf-loop --no-tests` run, which sf-loop allows only when the change has no Apex (.cls/.trigger)
+  - the repo's files still match what that iteration tested (its fingerprint, the same one kiro-commit compares)
   - every active acceptance criterion has verdict "pass" (anything unverified, such as an email or async job, blocks and is reported)
   - every criterion cites evidence; every "ui" criterion cites at least one screenshot
   - every cited test is a PASSING test in the sf-loop test log (the claim is checked against the log, not trusted)
   - every cited screenshot is in the ui-shot manifest, exists, matches its sha256, belongs to that criterion, and all its text assertions passed
-gate.json has two flags: code_tested (latest sf-loop green, at least one test ran; kiro-commit needs this plus a matching file fingerprint)
-and passed (everything above; the Code Review transition needs this). An unverifiable criterion therefore blocks Code Review, not the push.
+gate.json has two flags: code_tested (latest sf-loop green, at least one test ran or a confirmed no-Apex --no-tests run; kiro-commit needs this plus a matching file fingerprint)
+and passed (everything above; the In Code Review transition needs this). An unverifiable criterion therefore blocks In Code Review, not the push.
 gate.json, posted.json, loop-*/ and the shot manifest are LOCKED against the agent; only the tools write them.
 Env: STORY_RUNS_DIR, JIRA_BIN (tests).
 """
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -81,7 +88,7 @@ def passing_tests(key, loop):
 
 # ---------------------------------------------------------------------------------------------- init
 def cmd_init(key):
-    r = jira("ac-get", key, "--json")
+    r = jira("ac-get", key, "--json", "--from-description")
     if r.returncode != 0:
         sys.stderr.write(r.stdout + r.stderr)
         return r.returncode            # 70 = hard stop: pass it straight through
@@ -92,8 +99,12 @@ def cmd_init(key):
         return 1
     import jira_core as C
     _, ctx = C.render_adf(ac)
-    active = [t for st, t, _ in ctx.blocks if st == "ACTIVE"]
-    struck = [t for st, t, _ in ctx.blocks if st in ("STRUCK", "PARTIAL")]
+    source = "jira-description" if "from the description" in r.stderr else "jira"
+    if source == "jira-description":
+        active, struck, ignored = group_criteria([(st, t) for st, t, _ in ctx.blocks])
+    else:
+        active = [t for st, t, _ in ctx.blocks if st == "ACTIVE"]
+        struck, ignored = [t for st, t, _ in ctx.blocks if st in ("STRUCK", "PARTIAL")], []
     path = os.path.join(kdir(key), "acs.json")
     prev_by_text = {a.get("text"): a for a in (load(path, {}) or {}).get("acs", [])}
     acs = []
@@ -101,16 +112,70 @@ def cmd_init(key):
         prev = prev_by_text.get(t, {})
         acs.append({"n": i, "text": t, "verdict": prev.get("verdict", "unverified"), "ui": prev.get("ui", False),
                     "tests": prev.get("tests", []), "shots": prev.get("shots", []), "note": prev.get("note", "")})
-    dump(path, {"key": key, "source": "jira", "struck_not_required": struck, "acs": acs})
-    print(f"wrote {path}: {len(acs)} active criteria, {len(struck)} struck-through (rejected, not required)")
+    doc = {"key": key, "source": source, "struck_not_required": struck, "acs": acs}
+    if ignored:
+        doc["ignored_description_text"] = ignored
+    dump(path, doc)
+    print(f"wrote {path}: {len(acs)} active criteria, {len(struck)} struck-through (rejected, not required)"
+          + (" (from the description's Acceptance Criteria section)" if source == "jira-description" else ""))
     for a in acs:
         print(f"  AC{a['n']}: {a['text'][:110]}")
+    if ignored:
+        print("Text in that section set aside as not a criterion (no 'AC<n>' title or Given/When/Then). Check none of it is a requirement:")
+        for t in ignored:
+            print(f"  - {t[:110]}")
     print(f"Fill in verdict (pass|fail|unverified), ui (true if it needs a screenshot), tests, shots. Then: story-evidence check {key}")
     return 0
 
 
+AC_TITLE = re.compile(r"\W*AC\s*\d+\b", re.I)
+GWT = re.compile(r"\W*(given|when|then|and|but)\b", re.I)
+
+
+def group_criteria(blocks):
+    """Criteria written in a description: an 'AC<n>' title starts a criterion and the Given/When/Then/And/But lines after it
+    join it. Other text is set aside. A struck title rejects its lines too. With no titles, every active block is a criterion."""
+    if not any(st == "ACTIVE" and AC_TITLE.match(t) for st, t in blocks):
+        return [t for st, t in blocks if st == "ACTIVE"], [t for st, t in blocks if st != "ACTIVE"], []
+    acs, struck, ignored, cur = [], [], [], None
+    for st, t in blocks:
+        if st != "ACTIVE":
+            struck.append(t)
+            if AC_TITLE.match(t):
+                cur = None
+        elif AC_TITLE.match(t):
+            acs.append(t)
+            cur = len(acs) - 1
+        elif cur is not None and GWT.match(t):
+            acs[cur] += "\n" + t
+        else:
+            ignored.append(t)
+    return acs, struck, ignored
+
+
+def code_tested(loop):
+    """Latest sf-loop is green and either ran at least one test or was a --no-tests run that sf-loop confirmed has no Apex."""
+    t = (loop or {}).get("tests") or {}
+    return bool(loop) and bool(loop.get("green")) and (t.get("ran", 0) >= 1 or bool(t.get("no_apex")))
+
+
 # ---------------------------------------------------------------------------------------------- check
-def run_checks(key):
+def stale_reason(loop, repo):
+    """Why the working tree is not what the latest sf-loop tested (same fingerprint kiro-commit compares), or None."""
+    fp, it = loop.get("fingerprint"), loop.get("iteration")
+    if not fp:
+        return None
+    try:
+        top, reg = K.need_registered_repo(repo)
+    except K.GitError as e:
+        return f"cannot confirm the files match what sf-loop iteration {it} tested ({e}). Run the check from the project repo or pass --repo DIR"
+    if K.tree_fingerprint(top, f"origin/{reg['default_branch']}") != fp:
+        return (f"the files changed (or the base moved) since sf-loop iteration {it}: "
+                "re-run sf-loop on exactly what you will commit, then check again")
+    return None
+
+
+def run_checks(key, repo):
     reasons, d = [], kdir(key)
     loop = load(os.path.join(d, "loop-latest.json"))
     if not loop:
@@ -118,8 +183,12 @@ def run_checks(key):
     else:
         if not loop.get("green"):
             reasons.append(f"latest sf-loop iteration {loop.get('iteration')} is NOT green")
-        if (loop.get("tests") or {}).get("ran", 0) < 1:
+        t = loop.get("tests") or {}
+        if t.get("ran", 0) < 1 and not t.get("no_apex"):
             reasons.append("the latest sf-loop iteration ran zero tests")
+        stale = stale_reason(loop, repo)
+        if stale:
+            reasons.append(stale)
     doc = load(os.path.join(d, "acs.json"))
     acs = (doc or {}).get("acs") or []
     if not doc:
@@ -165,9 +234,9 @@ def run_checks(key):
     return reasons, loop, doc
 
 
-def cmd_check(key):
-    reasons, loop, doc = run_checks(key)
-    code_ok = bool(loop) and bool(loop.get("green")) and (loop.get("tests") or {}).get("ran", 0) >= 1
+def cmd_check(key, repo):
+    reasons, loop, doc = run_checks(key, repo)
+    code_ok = code_tested(loop)
     gate = {"key": key, "passed": not reasons, "code_tested": code_ok, "reasons": reasons, "checked": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "loop_iteration": (loop or {}).get("iteration"), "alias": (loop or {}).get("alias"), "acs": len((doc or {}).get("acs") or []),
             "fingerprint": (loop or {}).get("fingerprint")}
@@ -189,9 +258,11 @@ def cell(s):
 
 def build_comment(key, doc, loop, shots):
     t, pmd = loop.get("tests", {}), loop.get("pmd", {})
+    tests_line = ("no Apex in the change, so no Apex tests ran (sf-loop --no-tests)" if t.get("no_apex") else
+                  f"{t.get('ran')} tests ran, {t.get('failing', 0)} failing, run coverage {t.get('run_coverage')}")
     lines = [f"## Verification for {key}", "",
-             f"Tested in **{loop.get('alias')}** (dev). sf-loop iteration {loop.get('iteration')}: {t.get('ran')} tests ran, {t.get('failing', 0)} failing, "
-             f"run coverage {t.get('run_coverage')}; PMD {'clean' if pmd.get('ok') else 'findings'}.", "",
+             f"Tested in **{loop.get('alias')}** (dev). sf-loop iteration {loop.get('iteration')}: {tests_line}; "
+             f"PMD {'clean' if pmd.get('ok') else 'findings'}.", "",
              "| AC | Criterion | Evidence | Verdict |", "|---|---|---|---|"]
     for a in doc["acs"]:
         ev = []
@@ -208,8 +279,8 @@ def build_comment(key, doc, loop, shots):
     return "\n".join(lines).rstrip() + "\n"
 
 
-def cmd_post(key, force=False):
-    if cmd_check(key) != 0:
+def cmd_post(key, repo, force=False):
+    if cmd_check(key, repo) != 0:
         return 1
     d = kdir(key)
     doc, loop = load(os.path.join(d, "acs.json")), load(os.path.join(d, "loop-latest.json"))
@@ -264,7 +335,7 @@ def cmd_transition(key, repo):
     except K.GitError as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 1
-    r = jira("status", key, "Code Review")
+    r = jira("status", key, "In Code Review")
     sys.stdout.write(r.stdout)
     sys.stderr.write(r.stderr)
     return r.returncode
@@ -280,14 +351,15 @@ def main(argv):
     cmd = argv[0]
     try:
         key = K.valid_key(argv[1])
+        repo = argv[argv.index("--repo") + 1] if "--repo" in argv[:-1] else os.getcwd()
         if cmd == "init":
             return cmd_init(key)
         if cmd == "check":
-            return cmd_check(key)
+            return cmd_check(key, repo)
         if cmd == "post":
-            return cmd_post(key, "--force" in argv)
+            return cmd_post(key, repo, "--force" in argv)
         if cmd == "transition":
-            return cmd_transition(key, argv[argv.index("--repo") + 1] if "--repo" in argv else os.getcwd())
+            return cmd_transition(key, repo)
     except K.GitError as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 2

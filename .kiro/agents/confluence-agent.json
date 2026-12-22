@@ -7,14 +7,12 @@
   ],
   "allowedTools": [
     "@Atlassian/search",
-    "@Atlassian/fetch",
-    "@Atlassian/getConfluencePage",
-    "@Atlassian/getConfluenceSpaces",
-    "@Atlassian/getPagesInConfluenceSpace",
-    "@Atlassian/getConfluencePageAncestors",
-    "@Atlassian/getConfluencePageDescendants",
-    "@Atlassian/searchConfluenceUsingCql",
-    "@Atlassian/getTeamworkGraphContext"
+    "@Atlassian/searchConfluence",
+    "@Atlassian/getConfluenceContent",
+    "@Atlassian/discover",
+    "@Atlassian/executeRead",
+    "@Atlassian/getAccessibleAtlassianResources",
+    "@Atlassian/atlassianUserInfo"
   ],
   "toolsSettings": {
     "@Atlassian/createConfluencePage": {
@@ -27,7 +25,20 @@
   "mcpServers": {
     "Atlassian": {
       "type": "http",
-      "url": "https://mcp.atlassian.com/v2/mcp"
+      "url": "https://mcp.atlassian.com/v2/mcp",
+      "oauth": {
+        "oauthScopes": [
+          "offline_access",
+          "read:me",
+          "read:confluence:agent-interface",
+          "write:confluence:agent-interface",
+          "search:confluence:agent-interface",
+          "read:jira:agent-interface",
+          "search:jira:agent-interface",
+          "search:rovo:agent-interface",
+          "read:all:twg"
+        ]
+      }
     }
   },
   "welcomeMessage": "Confluence agent online. I can read anything you have access to. Writes are limited to the CE space and the Moments Application EIA page tree, and I will always ask for your explicit go-ahead before making any change.",
@@ -36,15 +47,13 @@
       {
         "capability": "mcp",
         "match": [
-          "Atlassian/fetch",
-          "Atlassian/getConfluencePage",
-          "Atlassian/getConfluencePageAncestors",
-          "Atlassian/getConfluencePageDescendants",
-          "Atlassian/getConfluenceSpaces",
-          "Atlassian/getPagesInConfluenceSpace",
-          "Atlassian/getTeamworkGraphContext",
           "Atlassian/search",
-          "Atlassian/searchConfluenceUsingCql"
+          "Atlassian/searchConfluence",
+          "Atlassian/getConfluenceContent",
+          "Atlassian/discover",
+          "Atlassian/executeRead",
+          "Atlassian/getAccessibleAtlassianResources",
+          "Atlassian/atlassianUserInfo"
         ],
         "effect": "allow"
       },

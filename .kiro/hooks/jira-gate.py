@@ -7,7 +7,7 @@ Rules
   - Jira is reached only through the `jira` CLI. Raw HTTP to Atlassian and reading Jira credentials are blocked.
   - Reads (view, feature, sprint, upcoming, releases, release, preflight, help, ac-get, status KEY, ac-set without --apply): allowed.
   - Writes (comment, attach, status KEY <target>, ac-set --apply) only on the ACTIVE story (see kiro-story).
-  - status targets allowed: Ready For Dev, In Progress, Code Review (Code Review also needs ~/story-runs/KEY/gate.json with passed=true).
+  - status targets allowed: Ready For Dev, In Progress, In Code Review (In Code Review also needs ~/story-runs/KEY/gate.json with passed=true).
   - ac-set --apply is allowed here only because Kiro's own approval prompt must also be answered (it is not in allowedCommands).
 Env: STORY_RUNS_DIR overrides ~/story-runs (tests).
 """
@@ -20,7 +20,7 @@ import sys
 ROOT = os.environ.get("STORY_RUNS_DIR", os.path.expanduser("~/story-runs"))
 READ_CMDS = {"view", "feature", "sprint", "upcoming", "releases", "release", "preflight", "help", "ac-get"}
 WRITE_CMDS = {"comment", "attach", "status", "ac-set"}
-ALLOWED_TARGETS = {"ready for dev", "in progress", "code review"}
+ALLOWED_TARGETS = {"ready for dev", "in progress", "in code review"}
 KEY_RX = re.compile(r"[A-Za-z][A-Za-z0-9]+-\d+")
 WRAPPERS = {"bash", "sh", "zsh"}
 
@@ -71,14 +71,14 @@ def check_jira(args):
     if cmd == "status":
         target = " ".join(positional[1:]).strip().lower()
         if target not in ALLOWED_TARGETS:
-            block(f"transition to '{target}' is not allowed. Allowed targets: Ready For Dev, In Progress, Code Review.")
-        if target == "code review":
+            block(f"transition to '{target}' is not allowed. Allowed targets: Ready For Dev, In Progress, In Code Review.")
+        if target == "in code review":
             try:
                 gate = json.load(open(os.path.join(ROOT, key.upper(), "gate.json"), encoding="utf-8"))
             except (OSError, ValueError):
                 gate = {}
             if not gate.get("passed"):
-                block(f"{key.upper()} cannot move to Code Review: the evidence gate has not passed. Run `story-evidence check {key.upper()}`, fix what it lists, "
+                block(f"{key.upper()} cannot move to In Code Review: the evidence gate has not passed. Run `story-evidence check {key.upper()}`, fix what it lists, "
                       "then `story-evidence post` and `story-evidence transition`. If it cannot pass, report the gaps to the user instead.")
     if cmd == "ac-set":
         sys.stderr.write("jira-gate: ac-set --apply changes the Acceptance Criteria. It needs the user's explicit approval of the diff shown by the dry run.\n")

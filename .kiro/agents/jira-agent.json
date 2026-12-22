@@ -28,7 +28,7 @@
         "^jira ac-get [A-Za-z][A-Za-z0-9]+-[0-9]+( --json)?$",
         "^jira release [A-Za-z0-9._-]+$",
         "^jira status [A-Za-z][A-Za-z0-9]+-[0-9]+$",
-        "^jira status [A-Za-z][A-Za-z0-9]+-[0-9]+ (\"Ready For Dev\"|\"In Progress\"|\"Code Review\"|'Ready For Dev'|'In Progress'|'Code Review')$",
+        "^jira status [A-Za-z][A-Za-z0-9]+-[0-9]+ (\"Ready For Dev\"|\"In Progress\"|\"In Code Review\"|'Ready For Dev'|'In Progress'|'In Code Review')$",
         "^jira comment [A-Za-z][A-Za-z0-9]+-[0-9]+ --file [A-Za-z0-9_./~-]+( --embed)?$",
         "^jira attach [A-Za-z][A-Za-z0-9]+-[0-9]+ [A-Za-z0-9_./~-]*story-runs/[A-Za-z0-9_./-]+\\.(png|jpg|jpeg|gif|txt|log|md)$",
         "^jira ac-set [A-Za-z][A-Za-z0-9]+-[0-9]+ --md-file [A-Za-z0-9_./~-]+$"
@@ -81,7 +81,7 @@
           "jira status *-*",
           "jira status *-* \"Ready For Dev\"",
           "jira status *-* \"In Progress\"",
-          "jira status *-* \"Code Review\"",
+          "jira status *-* \"In Code Review\"",
           "jira comment *-* --file *",
           "jira attach *-* *story-runs/*.png",
           "jira attach *-* *story-runs/*.jpg",

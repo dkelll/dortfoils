@@ -3,7 +3,8 @@
 
   comment KEY [MESSAGE | --file F | --stdin] [--plain] [--embed]   rich comment (markdown subset -> ADF)
   attach KEY FILE [FILE...]                                          upload attachments
-  ac-get KEY [--json]                                                print the Acceptance Criteria (markdown, or raw ADF)
+  ac-get KEY [--json] [--from-description]                           print the Acceptance Criteria (markdown, or raw ADF); if the field is empty,
+                                                                     --from-description reads the description's "Acceptance Criteria" section
   ac-set KEY (--md-file F | --json-file F) [--apply]                 replace the AC. Without --apply: diff only, nothing written.
 
 Markdown subset: # headings, paragraphs, - / 1. / - [ ] lists (2-space nesting), | tables |, ``` code ```, > quotes, ---,
@@ -327,15 +328,71 @@ def cmd_comment(args):
 
 # ----------------------------------------------------------------------------- acceptance criteria
 def current_ac(key):
-    d = C.get(f"/rest/api/3/issue/{key}?fields={C.AC_FIELD}")
-    return d["fields"].get(C.AC_FIELD)
+    d = C.get(f"/rest/api/3/issue/{key}?fields={C.AC_FIELD}") or {}
+    return (d.get("fields") or {}).get(C.AC_FIELD)       # Jira omits "fields" when the issue type has no AC field
+
+
+AC_HEADING = re.compile(r"\s*acceptance\s+criteria\s*:?\s*", re.I)
+SECTION_LABEL = re.compile(r"\s*[A-Za-z][A-Za-z /&()-]{0,40}:\s*")   # a short "Expected:"-style paragraph label
+DECORATION = re.compile(r"^\s*[│|>]\s?")                              # a pasted quote bar in front of a line
+
+
+def _lines(n):
+    """Split a top-level paragraph at hard breaks into one paragraph per line. Other blocks pass through."""
+    if n.get("type") != "paragraph":
+        return [n]
+    lines, cur = [], []
+    for c in n.get("content", []):
+        if c.get("type") == "hardBreak":
+            lines.append(cur); cur = []
+        else:
+            cur.append(c)
+    lines.append(cur)
+    return [{"type": "paragraph", "content": p} for p in lines if C.text_of(p).strip()]
+
+
+def _undecorate(n):
+    """Drop a leading quote bar (│ | >) pasted in front of a criterion line."""
+    c = n.get("content", [])
+    if n.get("type") == "paragraph" and c and c[0].get("type") == "text":
+        return dict(n, content=[dict(c[0], text=DECORATION.sub("", c[0]["text"]))] + c[1:])
+    return n
+
+
+def description_ac(key):
+    """The description's "Acceptance Criteria" section, for issue types without an AC field (Defect).
+    The label is a heading, or a paragraph line that is only "Acceptance Criteria" (optional colon, any marks).
+    After a heading the section runs to the next heading of the same or higher level; after a paragraph label it runs
+    to the next heading or the next short "Label:" line (e.g. "Expected:"). Paragraphs are split at hard breaks and a
+    pasted leading quote bar is dropped, so each line is one criterion. None if there is no such label."""
+    d = C.get(f"/rest/api/3/issue/{key}?fields=description") or {}
+    desc = (d.get("fields") or {}).get("description")
+    nodes = [p for n in (desc.get("content", []) if isinstance(desc, dict) else []) for p in _lines(n)]
+    for i, n in enumerate(nodes):
+        t = n.get("type")
+        if t not in ("heading", "paragraph") or not AC_HEADING.fullmatch(C.text_of(n.get("content", []))):
+            continue
+        level = int(n.get("attrs", {}).get("level", 1)) if t == "heading" else 7   # 7: any heading ends a paragraph label
+        out = []
+        for m in nodes[i + 1:]:
+            if m.get("type") == "heading" and int(m.get("attrs", {}).get("level", 1)) <= level:
+                break
+            if t == "paragraph" and m.get("type") == "paragraph" and SECTION_LABEL.fullmatch(C.text_of(m.get("content", []))):
+                break
+            out.append(_undecorate(m))
+        return {"type": "doc", "version": 1, "content": out} if out else None
+    return None
 
 
 def cmd_ac_get(args):
     if not args:
-        raise C.JiraError("request", "usage: jira ac-get <ISSUE-KEY> [--json]")
+        raise C.JiraError("request", "usage: jira ac-get <ISSUE-KEY> [--json] [--from-description]")
     key = C.valid_key(args[0])
     ac = current_ac(key)
+    if not ac and "--from-description" in args:
+        ac = description_ac(key)
+        if ac:
+            C.say("note: the Acceptance Criteria field is empty; these criteria are from the description's 'Acceptance Criteria' section", err=True)
     if not ac:
         C.say("(Acceptance Criteria is empty)")
     elif "--json" in args:

@@ -9,7 +9,7 @@ Not deployed: `docs/`, `tests/` and `archive/` stay in the repo. Everything unde
 ## 1. Scope
 
 The setup exists so you can hand an agent a Jira story and get back verified work: read the story, resolve the project and org, build, test in dev, capture
-evidence per acceptance criterion (AC), commit and push a feature branch, and move the story to Code Review. Rules that matter are enforced by
+evidence per acceptance criterion (AC), commit and push a feature branch, and move the story to In Code Review. Rules that matter are enforced by
 hooks and scripts. The agent prompt only describes the flow.
 
 | Project id | What | Repo | Dev / QA / UAT / Prod orgs |
@@ -201,15 +201,15 @@ Env: `CHROME_BIN`, `SF_BIN`, `STORY_RUNS_DIR`.
 Blanks one password variable (`*_PASSWORD`, `*_PASS`, `*_PWD`) in `.zshrc.local` and changes nothing else. Used after a rejected login. Then you set the new value and tell the agent "updated".
 
 ### `story-evidence`
-The gate between "I think it passes" and Code Review.
+The gate between "I think it passes" and In Code Review.
 ```
 story-evidence init KEY                       read the ACs from Jira, write ~/story-runs/KEY/acs.json (skeleton)
 story-evidence check KEY                      verify evidence, write gate.json. Exit 0 passed, 1 not passed
 story-evidence post KEY                       only if passed: attach screenshots, post the AC evidence table
-story-evidence transition KEY [--repo DIR]    only if passed, posted and pushed: move to Code Review
+story-evidence transition KEY [--repo DIR]    only if passed, posted and pushed: move to In Code Review
 ```
-`gate.json` has two flags. `code_tested` (latest `sf-loop` green with at least one test) is what `kiro-commit` needs. `passed` (every AC passes with cited, verified evidence) is what Code Review needs.
-An unverifiable AC (email, async job, another system) blocks Code Review, not the push.
+`gate.json` has two flags. `code_tested` (latest `sf-loop` green with at least one test, or a `--no-tests` run that sf-loop confirmed has no Apex) is what `kiro-commit` needs. `passed` (every AC passes with cited, verified evidence) is what In Code Review needs.
+An unverifiable AC (email, async job, another system) blocks In Code Review, not the push.
 
 ### `kiro-commit`
 The only way a story's work gets committed and pushed.

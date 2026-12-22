@@ -210,6 +210,27 @@ cat "$R/.git/info/exclude" >/dev/null; ( cd "$R" && git checkout -q -- . && rm -
 assert_contains "$OUT" "skipped (no changed Apex files to analyze)" "nothing changed -> PMD skipped, not run on the whole repo"
 assert_not_contains "$(calls)" '"PMD"' "and not invoked"
 
+echo "-- --no-tests: only for a change with no Apex"
+echo "<x/>" > "$R/layout.xml"; : > "$FAKE_LOG"
+KIRO_PROJECTS="$T/reg.json" L run CEO-40 --project bod --no-tests --source-dir x --pmd-ruleset "$T/ruleset.xml" --pmd-changed --repo "$R"
+assert_rc 0 $RC "no-Apex change with --no-tests is green"
+assert_contains "$OUT" "tests:  skipped (no Apex in the change (--no-tests))" "says tests were skipped and why"
+assert_not_contains "$(calls)" '"apex", "run", "test"' "no test run requested"
+assert_contains "$(calls)" '"project", "deploy", "start"' "still deploys"
+assert_contains "$(cat "$T/runs/CEO-40/loop-latest.json")" '"no_apex": true' "recorded for the evidence gate"
+echo "m" >> "$R/classes/Old.cls"
+KIRO_PROJECTS="$T/reg.json" L run CEO-41 --project bod --no-tests --source-dir x --repo "$R"
+assert_rc 2 $RC "--no-tests refused when Apex changed"; assert_contains "$OUT" "classes/Old.cls" "names the Apex file"
+echo "trigger T on Account (before insert) {}" > "$R/classes/T.trigger"; ( cd "$R" && git checkout -q -- classes/Old.cls )
+KIRO_PROJECTS="$T/reg.json" L run CEO-41 --project bod --no-tests --source-dir x --repo "$R"
+assert_rc 2 $RC "--no-tests refused for an untracked new trigger"
+rm -f "$R/classes/T.trigger"
+KIRO_PROJECTS="$T/reg.json" L run CEO-42 --project bod --no-tests --no-deploy --repo "$R"; assert_rc 2 $RC "--no-tests with --no-deploy refused (nothing would be verified)"
+KIRO_PROJECTS="$T/reg.json" L run CEO-43 --project bod --no-tests --tests FooTest --source-dir x --repo "$R"; assert_rc 2 $RC "--no-tests with --tests refused"
+mkdir -p "$T/notrepo"; L run CEO-44 --project bod --no-tests --source-dir x --repo "$T/notrepo"; assert_rc 2 $RC "--no-tests outside a project repo refused"
+assert_eq "" "$(ls "$T/runs/CEO-41" "$T/runs/CEO-42" "$T/runs/CEO-43" "$T/runs/CEO-44" 2>/dev/null | grep loop- )" "refused runs use no iteration"
+rm -f "$R/layout.xml"
+
 echo "-- cap"
 for i in 1 2 3 4 5; do L run CEO-11 --project bod --tests FooTest --source-dir x; done
 assert_contains "$OUT" "iteration 5/5" "fifth iteration runs"

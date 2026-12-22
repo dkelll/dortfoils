@@ -40,7 +40,7 @@ to run `kiro-story start <KEY>` with the key the user handed over.
   Markdown tables, lists, `[x]` tasks, code, and ~~strike~~ become real Jira formatting.
 - Attachments: `jira attach <KEY> <file under ~/story-runs/<KEY>/>` (png, jpg, gif, txt, log, md). Never attach anything
   that could hold a credential.
-- Transitions, nothing else: Open to Ready For Dev, Ready For Dev to In Progress, In Progress to Code Review.
+- Transitions, nothing else: Open to Ready For Dev, Ready For Dev to In Progress, In Progress to In Code Review.
   `jira status <KEY>` lists what is available; `jira status <KEY> "In Progress"` moves it.
 - Acceptance Criteria (customfield_10054) is edited only with the user's explicit approval of the exact diff:
   1. `jira ac-get <KEY>` and write the proposed text to a file,

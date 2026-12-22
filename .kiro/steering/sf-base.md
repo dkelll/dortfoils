@@ -75,6 +75,9 @@ The target is mobile and tablet browsers only. The Salesforce mobile app is not 
 - Sub-agents sometimes skip their own documented protocols. Restate any protocol that matters to correctness in the
   task prompt and ask for confirmation.
 - Jira: use the `jira` CLI through `jira-agent`. Ask for `jira view <KEY> --rich` so strikethrough is preserved.
+- Jira Defect work items do not use the Acceptance Criteria field (customfield_10054); it is empty by convention. The
+  requirement lives in the description and comments. Tools that read the AC field (`story-evidence init`, `jira ac-get`)
+  must treat it as empty, not fail.
 - GitLab: give `gitlab-mcp` the repo's remote. It is read-only for you. If there is no remote, ask.
 
 ## Knowledge: what to record, and where

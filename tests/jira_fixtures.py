@@ -31,6 +31,27 @@ DESC = {"type": "doc", "version": 1, "content": [
 AC = {"type": "doc", "version": 1, "content": [p(t("AC1 stays active")), p(t("AC2 was rejected", "strike"))]}
 CLEAN = {"type": "doc", "version": 1, "content": [p(t("Nothing struck here."))]}
 
+def h(level, text):
+    return {"type": "heading", "attrs": {"level": level}, "content": [t(text)]}
+
+def bl(*items):
+    return {"type": "bulletList", "content": [{"type": "listItem", "content": [p(*i)]} for i in items]}
+
+# a Defect: no AC field, criteria live under an "Acceptance Criteria" heading in the description
+DEFECT_DESC = {"type": "doc", "version": 1, "content": [
+    p(t("Users can edit a field they should not.")),
+    h(3, "Expected Result"), p(t("Given this is not under the AC heading")),
+    h(3, "Acceptance Criteria"),
+    p(t("AC1 – Field is read-only", "strong")),
+    p(t("Given", "strong"), t(" a user opens the form"), {"type": "hardBreak"}, t("Then", "strong"), t(" the field is read-only")),
+    p(t("Writing approach:", "strong"), t(" kept it short.")),
+    p(t("AC2: Old idea", "strike")),
+    p(t("Given an old clause")),
+    p(t("AC3: Remove the field", "strong")),
+    bl([t("Given a user creates a record")], [t("Then the field is not shown")]),
+    h(3, "Notes"), p(t("Not a criterion.")),
+]}
+
 def issue(key="CEO-1", status="Ready for dev", desc=DESC, ac=AC, rendered_desc="<p>x <del>y</del></p>", rendered_ac="<p><del>AC2</del></p>"):
     return {"key": key, "fields": {
         "summary": "Sample story", "status": {"name": status}, "issuetype": {"name": "Story"},
@@ -79,6 +100,11 @@ def writes_routes():
          "body": [{"id": "900", "filename": "shot.png", "size": 8, "content": "http://127.0.0.1/none"}]},
         {"method": "PUT", "path": "/rest/api/3/issue/CEO-1", "status": 204, "body": None, "store": True},
         {"method": "GET", "path": "/rest/api/3/issue/CEO-1", "status": 200, "body": ac_issue, "overlay": True},
+        # Jira omits "fields" entirely when the only requested field is not on the issue type
+        g("/rest/api/3/issue/CEO-4", {"key": "CEO-4"}, q="fields=customfield_10054"),
+        g("/rest/api/3/issue/CEO-4", {"key": "CEO-4", "fields": {"description": DEFECT_DESC}}, q="fields=description"),
+        g("/rest/api/3/issue/CEO-5", {"key": "CEO-5"}, q="fields=customfield_10054"),
+        g("/rest/api/3/issue/CEO-5", {"key": "CEO-5", "fields": {"description": CLEAN}}, q="fields=description"),
         {"method": "POST", "path": "/rest/api/3/issue/CEO-9/comment", "status": 403, "body": {"errorMessages": ["no write scope {{TOKEN}}"]}},
         {"method": "POST", "path": "/rest/api/3/issue/CEO-9/attachments", "status": 403, "body": {"errorMessages": ["no attach scope"]}},
     ]

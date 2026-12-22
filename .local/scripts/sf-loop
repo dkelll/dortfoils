@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """sf-loop: one rinse-and-repeat iteration of the dev test loop. Never commits, never touches any org except the project's DEV org.
 
-  sf-loop run KEY --project ID --tests A,B [--source-dir PATH ...] [--manifest FILE] [--no-deploy]
+  sf-loop run KEY --project ID (--tests A,B | --no-tests) [--source-dir PATH ...] [--manifest FILE] [--no-deploy]
                [--pmd-ruleset FILE [--pmd-changed | --pmd-files F,F]] [--repo DIR]
   sf-loop status KEY            show iterations used and the latest result
   sf-loop reset KEY             clear the iteration counter (the user runs this, not the agent)
 
 An iteration = deploy to dev  ->  run the named Apex tests with coverage  ->  PMD on the changed Apex files.
+--no-tests is for a change with no Apex (layouts, OmniScripts, flexipages...): it is refused unless --repo is a project
+repo whose diff against origin/<default branch> has no .cls/.trigger file, and it must deploy. It records no_apex=true.
 Results land in ~/story-runs/KEY/loop-N/ (deploy.json, tests.json, pmd.json) and ~/story-runs/KEY/loop-latest.json.
 The loop is capped (SF_LOOP_CAP, default 5). At the cap: stop, report what is still failing, and ask the user.
 Exit: 0 GREEN, 1 not green (details printed), 2 usage / refused, 3 cap reached, 70 environment problem (org not authenticated, sf missing).
@@ -39,7 +41,7 @@ class Refused(Exception):
 
 def parse(argv):
     o = {"project": None, "tests": [], "src": [], "manifest": None, "deploy": True, "ruleset": None, "changed": False,
-         "pmd_files": [], "repo": os.getcwd()}
+         "pmd_files": [], "repo": os.getcwd(), "no_tests": False}
     pos, i = [], 0
     while i < len(argv):
         a = argv[i]
@@ -54,6 +56,8 @@ def parse(argv):
             o["manifest"] = nxt; i += 2
         elif a == "--no-deploy":
             o["deploy"] = False; i += 1
+        elif a == "--no-tests":
+            o["no_tests"] = True; i += 1
         elif a == "--pmd-ruleset" and nxt:
             o["ruleset"] = nxt; i += 2
         elif a == "--pmd-changed":
@@ -179,6 +183,22 @@ def changed_apex(repo, reg):
     return [os.path.join(top, n) for n in sorted(names) if n.endswith((".cls", ".trigger")) and os.path.isfile(os.path.join(top, n))]
 
 
+def check_no_apex(o, reg):
+    """--no-tests is only for a change with no Apex: it must deploy, name no tests, and run in a project repo whose diff
+    against origin/<default branch> (tracked and untracked) has no .cls or .trigger file."""
+    if o["tests"]:
+        raise Refused("--no-tests and --tests together: pick one")
+    if not o["deploy"]:
+        raise Refused("--no-tests with --no-deploy would verify nothing. A no-Apex change is verified by deploying it")
+    top = K.toplevel(o["repo"])
+    if not top or not K.registered_projects(top, reg):
+        raise Refused("--no-tests needs --repo <project repo> so I can confirm the change has no Apex")
+    apex = changed_apex(o["repo"], reg)
+    if apex:
+        raise Refused("--no-tests is only for a change with no Apex. Changed Apex: "
+                      + ", ".join(os.path.relpath(f, top) for f in apex[:10]) + ". Name the tests that cover it with --tests")
+
+
 def pmd_baseline(files, reg, o):
     """Findings already on origin/<default branch> in these files, keyed (file, rule, description). Files new on the branch have none."""
     top, base = K.toplevel(o["repo"]), f"origin/{reg['default_branch']}"
@@ -231,9 +251,12 @@ def cmd_run(key, o):
     key = K.valid_key(key)
     if not o["project"]:
         raise Refused("--project is required (use `kiro-project resolve`; if it says ASK, ask the user)")
-    if not o["tests"]:
-        raise Refused("--tests A,B is required: name the Apex test classes that cover this change")
     reg = K.load_registry()
+    if o["no_tests"]:
+        check_no_apex(o, reg)
+    elif not o["tests"]:
+        raise Refused("--tests A,B is required: name the Apex test classes that cover this change "
+                      "(--no-tests only for a change with no Apex)")
     alias = dev_alias(reg, o["project"])
     st = load_state(key)
     if st["iterations"] >= CAP:
@@ -253,7 +276,11 @@ def cmd_run(key, o):
     except Exception:
         out["fingerprint"] = None
     out["deploy"] = step_deploy(o, alias, d) if o["deploy"] else {"ok": True, "skipped": "--no-deploy"}
-    out["tests"] = step_tests(o, alias, d) if out["deploy"]["ok"] else {"ok": False, "skipped": "deploy failed"}
+    if o["no_tests"]:
+        out["tests"] = {"ok": out["deploy"]["ok"], "ran": 0, "no_apex": True,
+                        "skipped": "no Apex in the change (--no-tests)" if out["deploy"]["ok"] else "deploy failed"}
+    else:
+        out["tests"] = step_tests(o, alias, d) if out["deploy"]["ok"] else {"ok": False, "skipped": "deploy failed"}
     out["pmd"] = step_pmd(o, reg, d) if (o["ruleset"] and out["deploy"]["ok"]) else {"ok": True, "skipped": "no --pmd-ruleset" if not o["ruleset"] else "deploy failed"}
     out["green"] = bool(out["deploy"]["ok"] and out["tests"]["ok"] and out["pmd"]["ok"])
     out["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")

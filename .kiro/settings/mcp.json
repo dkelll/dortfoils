@@ -10,7 +10,20 @@
     },
     "Atlassian": {
       "type": "http",
-      "url": "https://mcp.atlassian.com/v2/mcp"
+      "url": "https://mcp.atlassian.com/v2/mcp",
+      "oauth": {
+        "oauthScopes": [
+          "offline_access",
+          "read:me",
+          "read:confluence:agent-interface",
+          "write:confluence:agent-interface",
+          "search:confluence:agent-interface",
+          "read:jira:agent-interface",
+          "search:jira:agent-interface",
+          "search:rovo:agent-interface",
+          "read:all:twg"
+        ]
+      }
     }
   }
 }

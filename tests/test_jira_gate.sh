@@ -44,14 +44,16 @@ assert_contains "$ERR" "active story is CEO-5" "names the active story"
 gate 'jira attach CEO-6 /tmp/a.png'; assert_rc 2 $RC "attach on a different story blocked"
 gate 'jira status CEO-5 "Ready For Dev"'; assert_rc 0 $RC "-> Ready For Dev allowed"
 gate 'jira status CEO-5 "in progress"'; assert_rc 0 $RC "-> In Progress allowed (case-insensitive)"
-gate "jira status CEO-5 'Code Review'"; assert_rc 2 $RC "-> Code Review blocked without a gate file"
+gate "jira status CEO-5 'In Code Review'"; assert_rc 2 $RC "-> In Code Review blocked without a gate file"
 assert_contains "$ERR" "story-evidence check CEO-5" "and says how to get there"
 mkdir -p "$T/runs/CEO-5"; echo '{"passed": false}' > "$T/runs/CEO-5/gate.json"
-gate "jira status CEO-5 'Code Review'"; assert_rc 2 $RC "-> Code Review blocked when the gate did not pass"
+gate "jira status CEO-5 'In Code Review'"; assert_rc 2 $RC "-> In Code Review blocked when the gate did not pass"
 echo '{"passed": true}' > "$T/runs/CEO-5/gate.json"
-gate "jira status CEO-5 'Code Review'"; assert_rc 0 $RC "-> Code Review allowed once the gate passed"
+gate "jira status CEO-5 'In Code Review'"; assert_rc 0 $RC "-> In Code Review allowed once the gate passed"
 gate 'jira status CEO-5 "In Progress"'; assert_rc 0 $RC "-> In Progress never needs the gate"
-echo 'not json' > "$T/runs/CEO-5/gate.json"; gate "jira status CEO-5 'Code Review'"; assert_rc 2 $RC "corrupt gate file blocks"
+echo 'not json' > "$T/runs/CEO-5/gate.json"; gate "jira status CEO-5 'In Code Review'"; assert_rc 2 $RC "corrupt gate file blocks"
+rm -f "$T/runs/CEO-5/gate.json"
+echo '{"passed": true}' > "$T/runs/CEO-5/gate.json"; gate "jira status CEO-5 'Code Review'"; assert_rc 2 $RC "old status name 'Code Review' is no longer a target"
 rm -f "$T/runs/CEO-5/gate.json"
 gate 'jira status CEO-5 Done'; assert_rc 2 $RC "-> Done blocked"
 assert_contains "$ERR" "Allowed targets" "lists the allowed targets"
@@ -96,7 +98,7 @@ def v(c):
     if any(fnmatch.fnmatchcase(c,p) for p in deny): return "deny"
     return "allow" if any(fnmatch.fnmatchcase(c,p) for p in allow) else "ask"
 yes=["jira sprint","jira upcoming","jira releases","jira preflight","jira help","jira view CEO-2150","jira view CEO-2150 --rich","jira feature EP-2189 --rich","jira ac-get CEO-1","jira ac-get CEO-1 --json",
- "jira release 81895","jira status CEO-1",'jira status CEO-1 "Ready For Dev"','jira status CEO-1 "In Progress"','jira status CEO-1 "Code Review"',
+ "jira release 81895","jira status CEO-1",'jira status CEO-1 "Ready For Dev"','jira status CEO-1 "In Progress"','jira status CEO-1 "In Code Review"',
  "jira comment CEO-1 --file ~/story-runs/CEO-1/comment.md","jira comment CEO-1 --file /Users/x/story-runs/CEO-1/c.md --embed",
  "jira attach CEO-1 ~/story-runs/CEO-1/shots/CEO-1-AC1-login.png","jira attach CEO-1 /Users/x/story-runs/CEO-1/shots/a.jpg"]
 no=['jira status CEO-1 Done','jira status CEO-1 "Done"','jira status CEO-1 Closed',"jira ac-set CEO-1 --md-file ~/a.md --apply","jira ac-set CEO-1 --json-file x --apply","jira delete CEO-1"]

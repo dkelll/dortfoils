@@ -70,7 +70,7 @@ fails() {  # name  prefix-of-key  expected-substring  python-edit-spec: "file|ex
 fails "red sf-loop"            CEO-10 "is NOT green"                      'loop-latest.json|d["green"]=False'
 assert_contains "$(cat "$T/runs/CEO-10/gate.json")" '"code_tested": false' "red loop: code_tested false"
 fails "AC unverified (code is tested)" CEO-9 "AC2: verdict is 'unverified'" 'acs.json|d["acs"][1]["verdict"]="unverified"'
-assert_contains "$(cat "$T/runs/CEO-9/gate.json")" '"code_tested": true' "unverified AC: gate fails but code_tested stays true, so the commit is allowed and Code Review is not"
+assert_contains "$(cat "$T/runs/CEO-9/gate.json")" '"code_tested": true' "unverified AC: gate fails but code_tested stays true, so the commit is allowed and In Code Review is not"
 fails "zero tests ran"         CEO-11 "ran zero tests"                    'loop-latest.json|d["tests"]["ran"]=0'
 fails "AC unverified"          CEO-12 "AC2: verdict is 'unverified'"      'acs.json|d["acs"][1].update(verdict="unverified", note="needs an email")'
 fails "AC failed"              CEO-13 "AC1: verdict is 'fail'"            'acs.json|d["acs"][0]["verdict"]="fail"'
@@ -150,7 +150,7 @@ SEC transition CEO-30 --repo "$R"; assert_rc 1 $RC "unpushed branch refused"; as
 assert_eq "0" "$(wc -l < "$FAKE_JIRA_LOG" | tr -d ' ')" "no Jira call"
 git -C "$R" push -q origin feature/CEO-30
 SEC transition CEO-30 --repo "$R"; assert_rc 0 $RC "pushed + gate passed + posted -> transitions"
-assert_contains "$(cat "$FAKE_JIRA_LOG")" 'status CEO-30 Code Review' "calls jira status ... Code Review"
+assert_contains "$(cat "$FAKE_JIRA_LOG")" 'status CEO-30 In Code Review' "calls jira status ... In Code Review"
 FAKE_STATUS_RC=71 SEC transition CEO-30 --repo "$R"; assert_rc 71 $RC "SOFT_BLOCK (71) passes through so the agent can report it"
 echo x >> "$R/b"; ( cd "$R" && GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e git commit -qam "fix: CEO-30 more" )
 SEC transition CEO-30 --repo "$R"; assert_rc 1 $RC "a new unpushed commit after the check is refused again"
@@ -161,6 +161,23 @@ SEC check CEO-34 >/dev/null; SEC transition CEO-34 --repo "$R"; assert_rc 1 $RC 
 SEC post CEO-34 >/dev/null; : > "$FAKE_JIRA_LOG"; SEC transition CEO-34 --repo "$R"; assert_rc 0 $RC "after post it goes through"
 mk CEO-35; patch CEO-35 acs.json 'd["acs"][0]["verdict"]="fail"'; SEC check CEO-35 >/dev/null
 SEC transition CEO-35 --repo "$R"; assert_rc 1 $RC "failed gate refused"
+
+echo "-- check: the files must still match what the latest sf-loop tested"
+fp() { python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import kiro_git as K; print(K.tree_fingerprint(sys.argv[2], 'origin/master'))" "$S" "$R"; }
+mk CEO-37; patch CEO-37 loop-latest.json "d['fingerprint']='$(fp)'"
+SEC check CEO-37 --repo "$R"; assert_rc 0 $RC "files unchanged since the green sf-loop: passes"
+echo c > "$R/c"
+SEC check CEO-37 --repo "$R"; assert_rc 1 $RC "a file added after the green sf-loop: blocked"
+assert_contains "$OUT" "the files changed (or the base moved) since sf-loop iteration 2" "reason names the stale run"
+assert_contains "$(cat "$T/runs/CEO-37/gate.json")" '"passed": false' "gate.json says not passed"
+SEC post CEO-37 --repo "$R"; assert_rc 1 $RC "post refuses on stale files too"
+rm "$R/c"; echo edited >> "$R/b"
+SEC check CEO-37 --repo "$R"; assert_rc 1 $RC "an edited file after the green sf-loop: blocked"
+git -C "$R" checkout -q -- b
+SEC check CEO-37 --repo "$R"; assert_rc 0 $RC "back to the tested files: passes again"
+( cd "$R" && python3 "$SE" check CEO-37 >/dev/null ); assert_rc 0 $? "--repo defaults to the current directory"
+SEC check CEO-37 --repo "$T"; assert_rc 1 $RC "fingerprint recorded but not run from a project repo: blocked"
+assert_contains "$OUT" "cannot confirm the files match" "says it cannot confirm, and how to fix it"
 unset KIRO_PROJECTS
 
 echo "-- init (reads the real Acceptance Criteria through the jira CLI)"
@@ -182,6 +199,38 @@ JIRA_BIN="$S/jira" SEC init CEO-1
 assert_contains "$(cat "$T/runs/CEO-1/acs.json")" '"verdict": "pass"' "re-running init keeps verdicts the agent already filled in"
 kill "$MOCK_PID"; MOCK_PID=""; sleep 0.3
 JIRA_BIN="$S/jira" SEC init CEO-1; assert_rc 70 $RC "Jira unreachable during init: hard stop passes through"
+
+echo "-- init: a Defect with criteria in the description"
+python3 "$HERE/mock_jira.py" "$T/port" "$T/routes.json" "$T/log" & MOCK_PID=$!
+rm -f "$T/port"; for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
+export JIRA_BASE_URL="http://127.0.0.1:$(cat "$T/port")"
+JIRA_BIN="$S/jira" SEC init CEO-4
+assert_rc 0 $RC "init falls back to the description's Acceptance Criteria section"
+assert_contains "$OUT" "2 active criteria, 1 struck-through" "AC1 and AC3 active, struck AC2 not required"
+python3 - "$T/runs/CEO-4/acs.json" > "$T/acs4.txt" <<'PY'
+import json,sys; d=json.load(open(sys.argv[1]))
+print(d["source"]); [print(a["text"].replace("\n", " | ")) for a in d["acs"]]; print("IGNORED", d.get("ignored_description_text"))
+PY
+a4=$(cat "$T/acs4.txt")
+assert_contains "$a4" "jira-description" "acs.json records the description as the source"
+assert_contains "$a4" "AC1 – Field is read-only | Given a user opens the form | Then the field is read-only" "AC1 keeps its Given/Then lines as one criterion"
+assert_contains "$a4" "AC3: Remove the field | Given a user creates a record | Then the field is not shown" "AC3 joins its bullet list"
+assert_contains "$a4" "Writing approach: kept it short." "non-criterion text is set aside, not made an AC"
+assert_contains "$a4" "Given an old clause" "lines under a struck title are set aside, not attached to another AC"
+assert_contains "$OUT" "set aside" "init tells the agent what it set aside"
+JIRA_BIN="$S/jira" SEC init CEO-5; assert_rc 1 $RC "no AC field and no AC heading: init stops"
+assert_contains "$ALL" "Ask the user how it should be verified" "and says to ask"
+kill "$MOCK_PID"; MOCK_PID=""
+
+echo "-- a change with no Apex (sf-loop --no-tests) passes without a test run"
+mk CEO-36; patch CEO-36 loop-latest.json 'd["tests"]={"ok":True,"ran":0,"skipped":"no Apex in the change (--no-tests)","no_apex":True}'
+patch CEO-36 acs.json '[a.update(tests=[]) for a in d["acs"]]'; rm "$T/runs/CEO-36/loop-2/tests.json"
+SEC check CEO-36; assert_rc 0 $RC "no-Apex change with screenshot evidence passes"
+assert_contains "$(cat "$T/runs/CEO-36/gate.json")" '"code_tested": true' "code_tested is true, so kiro-commit can proceed"
+patch CEO-36 acs.json 'd["acs"][0]["tests"]=["FooTest.a"]'; SEC check CEO-36
+assert_rc 1 $RC "citing a test when no tests ran is blocked"
+patch CEO-36 acs.json 'd["acs"][0]["tests"]=[]'; : > "$FAKE_JIRA_LOG"; SEC post CEO-36
+assert_contains "$(cat "$T/comment.md")" "no Apex in the change" "evidence comment says why no tests ran"
 
 echo "-- usage"
 SEC; assert_rc 0 $RC "no args prints help"

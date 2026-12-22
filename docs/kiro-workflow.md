@@ -18,7 +18,7 @@ Hand `sf-agent` a story key. It does the following; hooks enforce the rules, the
 | Screenshots | `ui-shot KEY ...` | dev only; first rejected login = stop, blank the password variable, no retry |
 | Verdicts | edit `~/story-runs/KEY/acs.json`, `story-evidence check KEY` | a "pass" must cite a test that is passing in the log, or a checksummed screenshot for that AC |
 | Commit + push | `kiro-commit` | needs a green loop for exactly these files; commit regex; branch name; based on latest master; never `--no-verify`, never force |
-| Evidence + status | `story-evidence post`, `story-evidence transition` | Code Review only if every AC passed, evidence posted, branch pushed |
+| Evidence + status | `story-evidence post`, `story-evidence transition` | In Code Review only if every AC passed, evidence posted, branch pushed |
 | Done | summary (about six lines) + system notification | |
 
 State per story lives in `~/story-runs/KEY/` (logs, screenshots, `acs.json`, `gate.json`). Tools write the evidence files; the agent cannot.

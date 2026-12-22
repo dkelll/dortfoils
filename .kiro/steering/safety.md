@@ -36,18 +36,23 @@ environment variable that needs updating, and wait for the user.
 - qa and uat: read freely. Record writes only after the user approves that specific write in this conversation.
 - Never place real employee, member, or customer data in Jira, screenshots, or commits. Use records you created
   (test data factory first, where the project has one) and delete them when done.
+  Exception: a Jira comment on the story you were handed may name a Salesforce username (the login identifier only,
+  no other personal data) when it is an investigation finding and the user approves naming it in this conversation.
+  Never in screenshots or commits.
 - The project is decided by the story and the working repo. If `kiro-project resolve` says ASK, ask. Never guess
   the project or the org.
 
 ## 5. Jira writes
 Allowed: comments, attachments, and these transitions: Open to Ready For Dev, Ready For Dev to In Progress,
-In Progress to Code Review. Only on the story the user handed you.
+In Progress to In Code Review. Only on the story the user handed you.
 The Acceptance Criteria field is changed only with the user's explicit approval, after you show a before/after diff.
 Struck-through text in Jira marks rejected requirements. It is never an active requirement.
 
 ## 6. Git limits (details in git-workflow.md)
 Never force-push. Never open a merge request. Never commit or push to `master`. Commit and push only through
-`kiro-commit`, and only after the story gate passes.
+`kiro-commit`, and only after the story gate passes, or when the only gate failures are criteria marked `unverified`
+because they can only be verified by the pipeline (for example Snyk or Gearset checks) and the user approves that
+commit in this conversation.
 
 ## 7. Honest reporting
 Say what you did and what you could not do. Do not claim a test passed, a deploy succeeded, or a screenshot proves

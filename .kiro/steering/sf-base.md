@@ -70,6 +70,7 @@ The target is mobile and tablet browsers only. The Salesforce mobile app is not 
   `Coverage.coveredLines` per `ApexTestClass`) and supply the manual list. Do not validate with a hand-picked narrow
   selection without checking coverage.
 - A new custom field referenced by Apex must deploy in the same set as that class.
+- `sf-loop run --tests` runs tests synchronously, and that mode accepts test methods from one class only. Listing two classes runs nothing and still uses up an iteration. Pass the one class that covers the change and run regression classes separately with `sf apex run test --target-org <dev alias> --class-names A --class-names B --wait 20`. Pass each `--source-dir` path as its own flag; comma-separated paths fail.
 
 ## Delegation
 - Sub-agents sometimes skip their own documented protocols. Restate any protocol that matters to correctness in the
